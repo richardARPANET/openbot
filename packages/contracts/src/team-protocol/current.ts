@@ -144,7 +144,12 @@ import { CUSTOM_PROVIDER_HARNESS_CAPABILITY } from "./custom-provider-harness-v1
 import { CUSTOM_PROVIDER_MODEL_SETTINGS_CAPABILITY } from "./custom-provider-model-settings-v1";
 import { CUSTOM_WIDGETS_CAPABILITY } from "./custom-widgets-v1";
 import { DASHBOARD_PAGES_CAPABILITY } from "./dashboard-pages-v1";
-import { DASHBOARD_CAPABILITY, DASHBOARD_NUMBER_FORMS_CAPABILITY } from "./dashboard-v1";
+import {
+  DASHBOARD_CAPABILITY,
+  DASHBOARD_NUMBER_FORMS_CAPABILITY,
+  DASHBOARD_REFRESH_CAPABILITY,
+  DASHBOARD_SPARKLINE_CAPABILITY,
+} from "./dashboard-v1";
 import { DISCORD_ACCESS_CAPABILITY } from "./discord-access-v1";
 import { EMAIL_DRAFTS_CAPABILITY } from "./email-drafts-v1";
 import {
@@ -282,6 +287,7 @@ import { ROUTINE_CALENDAR_CAPABILITY } from "./routine-calendar-v1";
 import { ROUTINE_CALENDAR_WORKFLOWS_CAPABILITY } from "./routine-calendar-workflows-v1";
 import { ROUTINE_CARDS_CAPABILITY } from "./routine-cards-v1";
 import { ROUTINE_CHECK_SCRIPTS_CAPABILITY } from "./routine-check-scripts-v1";
+import { ROUTINE_END_TIMES_CAPABILITY } from "./routine-end-times-v1";
 import { ROUTINE_FLOW_STOP_CAPABILITY } from "./routine-flow-stop-v1";
 import { ROUTINE_FLOWS_CAPABILITY } from "./routine-flows-v1";
 import { ROUTINE_PAUSE_REASONS_CAPABILITY } from "./routine-pause-reasons-v1";
@@ -611,6 +617,7 @@ export {
   ROUTINE_CALENDAR_WORKFLOWS_CAPABILITY,
   ROUTINE_CARDS_CAPABILITY,
   ROUTINE_CHECK_SCRIPTS_CAPABILITY,
+  ROUTINE_END_TIMES_CAPABILITY,
   ROUTINE_FLOW_STOP_CAPABILITY,
   ROUTINE_FLOWS_CAPABILITY,
   ROUTINE_PAUSE_REASONS_CAPABILITY,
@@ -1171,6 +1178,9 @@ const TEAM_CAPABILITY_REGISTRY = [
   [ASSISTANCE_CAPABILITY, V10],
   [WHATSAPP_FAILURE_NOTICES_CAPABILITY, V10],
   [MESSAGING_STATUS_CAPABILITY, V10],
+  [DASHBOARD_SPARKLINE_CAPABILITY, V10],
+  [DASHBOARD_REFRESH_CAPABILITY, V10],
+  [ROUTINE_END_TIMES_CAPABILITY, V10],
 ] as const satisfies readonly (readonly [string, TeamCapabilityPlacement])[];
 
 export const TEAM_CURRENT_CAPABILITIES = TEAM_CAPABILITY_REGISTRY.map(([capability]) => capability);

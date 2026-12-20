@@ -234,6 +234,7 @@ import {
   PUSH_NOTIFICATIONS_CAPABILITY,
   QUIET_TURN_CAPABILITY,
   ROUTINE_CHECK_SCRIPTS_CAPABILITY,
+  ROUTINE_END_TIMES_CAPABILITY,
   ROUTINE_FLOW_STOP_CAPABILITY,
   ROUTINE_FLOWS_CAPABILITY,
   ROUTINE_PAUSE_REASONS_CAPABILITY,
@@ -308,7 +309,12 @@ import { CUSTOM_PROVIDER_HARNESS_CAPABILITY } from "@openbot/contracts/team-prot
 import { CUSTOM_PROVIDER_MODEL_SETTINGS_CAPABILITY } from "@openbot/contracts/team-protocol/custom-provider-model-settings-v1";
 import { CUSTOM_WIDGETS_CAPABILITY } from "@openbot/contracts/team-protocol/custom-widgets-v1";
 import { DASHBOARD_PAGES_CAPABILITY } from "@openbot/contracts/team-protocol/dashboard-pages-v1";
-import { DASHBOARD_CAPABILITY, DASHBOARD_NUMBER_FORMS_CAPABILITY } from "@openbot/contracts/team-protocol/dashboard-v1";
+import {
+  DASHBOARD_CAPABILITY,
+  DASHBOARD_NUMBER_FORMS_CAPABILITY,
+  DASHBOARD_REFRESH_CAPABILITY,
+  DASHBOARD_SPARKLINE_CAPABILITY,
+} from "@openbot/contracts/team-protocol/dashboard-v1";
 import { EMAIL_DRAFTS_CAPABILITY } from "@openbot/contracts/team-protocol/email-drafts-v1";
 import {
   EMAIL_BCC_CAPABILITY,
@@ -737,6 +743,7 @@ import { routeRemoteChatContent } from "./team-api/route-remote-chat-content";
 import { routeRemoteScreen } from "./team-api/route-remote-screen";
 import { routeRoutineCalendar, routeRoutineCalendarWorkflows } from "./team-api/route-routine-calendar";
 import { routeRoutineCheckScripts } from "./team-api/route-routine-check-scripts";
+import { routeRoutineEndTimes } from "./team-api/route-routine-end-times";
 import { routeRoutineFlows } from "./team-api/route-routine-flows";
 import { routeRoutinePauseReasons } from "./team-api/route-routine-pause-reasons";
 import { routeRoutineResults } from "./team-api/route-routine-results";
@@ -1887,6 +1894,11 @@ export class TeamApiServer {
         return;
       if (
         (await routeRoutineCheckScripts(context, this.#options.agents, this.#options.routineRunPlaces, hidden)) ===
+        "handled"
+      )
+        return;
+      if (
+        (await routeRoutineEndTimes(context, this.#options.agents, this.#options.routineRunPlaces, hidden)) ===
         "handled"
       )
         return;
@@ -4113,7 +4125,12 @@ export class TeamApiServer {
           return this.#options.storage !== undefined && this.#options.workflows !== undefined;
         if (capability === LIBRARY_FOLDERS_CAPABILITY || capability === LIBRARY_FOLDERS_EVENTS_CAPABILITY)
           return this.#options.libraryFolders !== undefined;
-        if (capability === DASHBOARD_CAPABILITY || capability === DASHBOARD_NUMBER_FORMS_CAPABILITY)
+        if (
+          capability === DASHBOARD_CAPABILITY ||
+          capability === DASHBOARD_NUMBER_FORMS_CAPABILITY ||
+          capability === DASHBOARD_REFRESH_CAPABILITY ||
+          capability === DASHBOARD_SPARKLINE_CAPABILITY
+        )
           return this.#options.dashboard !== undefined;
         if (capability === DASHBOARD_PAGES_CAPABILITY) return this.#options.dashboardPages !== undefined;
         if (capability === CUSTOM_WIDGETS_CAPABILITY) return this.#options.customWidgets !== undefined;
@@ -4273,6 +4290,7 @@ export class TeamApiServer {
         if (capability === ROUTINE_RUN_PLACE_CAPABILITY) return this.#options.routineRunPlaces !== undefined;
         if (capability === ROUTINE_PAUSE_REASONS_CAPABILITY) return this.#options.routineRunPlaces !== undefined;
         if (capability === ROUTINE_CHECK_SCRIPTS_CAPABILITY) return this.#options.routineRunPlaces !== undefined;
+        if (capability === ROUTINE_END_TIMES_CAPABILITY) return this.#options.routineRunPlaces !== undefined;
         if (capability === WEBHOOK_TESTS_CAPABILITY) return this.#options.events !== undefined;
         if (capability === WEBHOOK_SENDER_SECRET_CAPABILITY) return this.#options.events !== undefined;
         if (capability === WEBHOOK_AGENT_SECRET_CAPABILITY) return this.#options.events !== undefined;
