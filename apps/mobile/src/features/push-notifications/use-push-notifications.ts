@@ -10,7 +10,7 @@ import {
 import type { TeamProtocolV2Json } from "@openbot/contracts/team-protocol/v2";
 import { encodeLiveActivityBytes } from "@openbot/team-client/live-activity-seal";
 import { pushNotificationKeys } from "@openbot/team-client/push-notification-seal";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { mobileAnalytics } from "@/features/analytics/mobile-analytics";
 import { useLiveActivityHost } from "@/features/live-activity/model/live-activity-host";
 import { liveActivityHostKeys, loadLiveActivitySecret } from "@/features/live-activity/model/live-activity-keys";
@@ -110,8 +110,12 @@ export function usePushNotifications({
   const registered = useRef(new Map<string, { key: string; removed: boolean; threads: boolean | null }>());
   const postRef = useRef(post);
   postRef.current = post;
-  const onPushPreviewsRef = useRef(onPushPreviews);
-  onPushPreviewsRef.current = onPushPreviews;
+  const readInbox = useEffectEvent((key: Uint8Array) => {
+    try {
+      const replies = drainPushNotificationInbox(key);
+      if (replies.length > 0) onPushPreviews?.(replies);
+    } catch {}
+  });
   const queues = useRef(new Map<string, Promise<void>>());
   const enqueue = useCallback((serverId: string, run: () => Promise<void>) => {
     queues.current.set(
@@ -143,11 +147,7 @@ export function usePushNotifications({
   }, [foreground]);
 
   useEffect(() => {
-    if (!native || isAndroid || !foreground || !secret) return;
-    try {
-      const previews = drainPushNotificationInbox(secret);
-      if (previews.length) onPushPreviewsRef.current?.(previews);
-    } catch {}
+    if (foreground && native && !isAndroid && secret) readInbox(secret);
   }, [foreground, secret]);
 
   useEffect(() => {

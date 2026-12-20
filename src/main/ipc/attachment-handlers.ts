@@ -183,19 +183,33 @@ export function attachmentIpcHandlers({
     else await openOrRevealPath(cached);
   }
 
+  function importRoutes<Input>(decode: (raw: unknown) => Input, toImport: (input: Input) => ImportAttachmentsInput) {
+    return scopedHandler(decode, {
+      local: (value) => {
+        const { paths, data } = toImport(value);
+        return runCauseEffect(service.prepareImportedAttachments(paths, data));
+      },
+      remote: (value, serverId) => runCauseEffect(uploadRemoteImports(remoteServers, serverId, toImport(value))),
+    });
+  }
+
+  function previewLocal(
+    resolve: Effect.Effect<{ path: string; name: string; size: number }, { readonly cause: unknown }>,
+    maxBytes?: number,
+  ) {
+    const generation = filePreviewPages.generation;
+    return runCauseEffect(
+      resolve.pipe(Effect.flatMap(({ path, name, size }) => localFilePreview(path, name, size, generation, maxBytes))),
+    );
+  }
+
   return {
     attachmentImports: {
-      importAttachments: scopedHandler(parseImportAttachments, {
-        local: (parsed) => runCauseEffect(service.prepareImportedAttachments(parsed.paths, parsed.data)),
-        remote: (parsed, serverId) => runCauseEffect(uploadRemoteImports(remoteServers, serverId, parsed)),
-      }),
+      importAttachments: importRoutes(parseImportAttachments, (input) => input),
     },
     agentAttachments: {
-      importAttachmentData: scopedHandler(parseAttachmentData, {
-        local: (data) => runCauseEffect(service.prepareImportedAttachments([], data)),
-        remote: (data, serverId) => runCauseEffect(uploadRemoteImports(remoteServers, serverId, { paths: [], data })),
-      }),
-      releaseFilePreview: payloadHandler(parseFilePreviewPageUrl, (pageUrl) => filePreviewPages.release(pageUrl)),
+      importAttachmentData: importRoutes(parseAttachmentData, (data) => ({ data, paths: [] })),
+      releaseFilePreview: payloadHandler(parseFilePreviewPageUrl, filePreviewPages.release.bind(filePreviewPages)),
       addPreviewPage: payloadHandler(
         parsePreviewPageHtml,
         (html) =>
@@ -330,13 +344,7 @@ export function attachmentIpcHandlers({
         },
       }),
       previewSharedFile: scopedHandler(parsePreviewSharedFile, {
-        local: async (parsed) => {
-          const generation = filePreviewPages.generation;
-          const sharedFile = await runCauseEffect(service.resolveSharedFile(parsed.path, { followLinks: true }));
-          return runCauseEffect(
-            localFilePreview(sharedFile.path, sharedFile.name, sharedFile.size, generation, parsed.maxBytes),
-          );
-        },
+        local: ({ path, maxBytes }) => previewLocal(service.resolveSharedFile(path, { followLinks: true }), maxBytes),
         remote: async (parsed, serverId) => {
           const generation = filePreviewPages.generation;
           const downloaded = await runCauseEffect(
@@ -346,15 +354,8 @@ export function attachmentIpcHandlers({
         },
       }),
       previewWorkspaceFile: scopedHandler(parsePreviewWorkspaceFile, {
-        local: async (parsed) => {
-          const generation = filePreviewPages.generation;
-          const workspaceFile = await runCauseEffect(
-            service.resolveLocalWorkspaceFile(parsed.agentId, parsed.path, { exactPath: parsed.exactPath === true }),
-          );
-          return runCauseEffect(
-            localFilePreview(workspaceFile.path, workspaceFile.name, workspaceFile.size, generation, parsed.maxBytes),
-          );
-        },
+        local: ({ agentId, path, exactPath, maxBytes }) =>
+          previewLocal(service.resolveLocalWorkspaceFile(agentId, path, { exactPath: exactPath === true }), maxBytes),
         remote: async (parsed, serverId) => {
           const generation = filePreviewPages.generation;
           const downloaded = await runCauseEffect(

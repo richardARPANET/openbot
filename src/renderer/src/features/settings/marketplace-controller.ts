@@ -929,9 +929,11 @@ export function createMarketplaceController(
   }
 
   const t3CodeUrl = () => servers().find(isT3CodeRow)?.url;
-  const localPlugins = createMemo(() =>
-    [...(props.plugins ?? []), t3CodePlugin(t3CodeUrl())].map((plugin) => localizedPlugin(plugin, t)),
-  );
+  const translatedPlugins = createMemo(() => {
+    const catalog = props.plugins?.map((plugin) => localizedPlugin(plugin, t)) ?? [];
+    catalog.push(localizedPlugin(t3CodePlugin(t3CodeUrl()), t));
+    return catalog;
+  });
 
   const connector = (id: string) => {
     if (!isConnectorId(id)) return undefined;
@@ -954,7 +956,7 @@ export function createMarketplaceController(
   });
 
   const apps = createMemo((): MarketplaceApp[] => {
-    const plugins = localPlugins();
+    const plugins = translatedPlugins();
     return [
       ...(props.connectors?.available() ?? []).map((controller): MarketplaceApp => {
         const listing = CONNECTOR_LISTINGS[controller.id];

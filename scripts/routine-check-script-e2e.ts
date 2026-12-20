@@ -7,18 +7,16 @@ import { redactText } from "@openbot/logging";
 import { Effect } from "effect";
 import { ConversationRuntime } from "../src/backend/agent/conversation-runtime";
 import { ROUTINE_CHECK_SCRIPT_FOLDER, runRoutineCheckScript } from "../src/backend/agent/routine-check-script";
-import { RoutineScheduler } from "../src/backend/agent/routine-scheduler";
+import type { RoutineScheduler } from "../src/backend/agent/routine-scheduler";
 import { AgentRoutineStore } from "../src/backend/agent-routine-store";
 import { AgentStore } from "../src/backend/agent-store";
 import { AgentThreadStore } from "../src/backend/agent-threads/agent-thread-store";
-import { AgentWaitStore } from "../src/backend/agent-waits/agent-wait-store";
-import { AgentWaits } from "../src/backend/agent-waits/agent-waits";
 import { runCauseEffect } from "../src/backend/effect-boundary";
 import { MailboxStore } from "../src/backend/mailbox-store";
 import { OpenBotDatabase } from "../src/backend/openbot-database";
 import { canConfineProcesses } from "../src/backend/process-confinement";
 import type { DynamicToolCallParams } from "../src/backend/protocol";
-import { RoutineTimer } from "../src/backend/routine-timer";
+import { startTestScheduler } from "./routine-scheduler-fixture";
 import { routineTestThreads } from "./routine-test-threads";
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -80,48 +78,16 @@ async function openFixture(access: AgentAccess = "full", limited = false): Promi
     () => {},
     () => store.list(),
   );
-  const timer = new RoutineTimer(
-    () => [],
-    () => false,
-    (code) => errors.push(code),
-  );
-  const waits = new AgentWaits({
-    store: new AgentWaitStore({ database }),
-    mailbox,
-    hooks: {
-      emit: () => {},
-      ownsRoutine: () => true,
-      hasRoutine: () => true,
-      requireKnownAgent: () => {},
-      isSideThread: () => false,
-    },
-  });
   const counter = { scriptRuns: 0 };
   const deletingAgents = new Set<string>();
   const forkedRuns: Promise<void>[] = [];
-  const scheduler = new RoutineScheduler({
-    store,
-    mailbox,
-    conversation,
-    timer,
-    waits,
-    timezone: () => "UTC",
-    hooks: {
-      emit: () => {},
+  const { timer, scheduler } = startTestScheduler(
+    { store, mailbox, conversation },
+    {
       emitError: (code) => errors.push(code),
-      emitQueue: () => {},
-      scheduleDrain: () => {},
-      interrupt: () => Effect.void,
-      awaitDrain: () => undefined,
-      syncMailboxMessages: () => {},
-      listAgents: () => store.list(),
       excludedAgents: () => deletingAgents,
-      isRunning: () => false,
       usageLimited: () => limited,
       routineThread: routineTestThreads(store, mailbox, conversation),
-      waitThread: () => null,
-      queueHold: () => null,
-      routineDeleted: () => Effect.void,
       checkScriptSkips: (run, checkScript) => {
         const owner = store.list().find((candidate) => candidate.id === run.agentId);
         if (!owner) return Effect.succeed(false);
@@ -138,7 +104,7 @@ async function openFixture(access: AgentAccess = "full", limited = false): Promi
         forkedRuns.push(Effect.runPromise(run));
       },
     },
-  });
+  );
   return {
     root,
     store,

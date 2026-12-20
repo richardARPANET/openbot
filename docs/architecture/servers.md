@@ -619,11 +619,12 @@ only `instance-transfer-v1`, so the file is at most 100 MB. The file stays in me
 is not written to its storage. A token that the destination keeps when the page closes before the
 apply is discarded.
 
-After a restart, the first upload or export removes old files from `instance-transfer-uploads/`,
-including unfinished `.part` files and the parts of `instance-transfer-chunks-v1`, before it writes a
-new file. Concurrent uploads and exports wait
-for this cleanup. If cleanup fails, the operation fails; the next upload or export retries it.
-Later operations keep the current process's files. Local files selected by the user are kept.
+The first upload or export after startup clears `instance-transfer-uploads/` before it writes
+any data. This removes files from earlier processes, including incomplete `.part` files and
+parts from `instance-transfer-chunks-v1`. All concurrent uploads and exports wait for this step.
+If it fails, the operation fails. The next upload or export tries the cleanup again. After a
+successful cleanup, later operations keep files from the current process. The cleanup leaves
+local files that the user selected intact.
 
 ### Routine flows
 

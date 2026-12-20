@@ -255,6 +255,11 @@ function webHostAdmin(
   };
 }
 
+interface AttachmentImportJob {
+  cancelled: boolean;
+  serverId: string;
+}
+
 export function createWebConversationRuntime(
   remote: WebWorkspaceRuntime,
   hostId: () => string,
@@ -287,14 +292,13 @@ export function createWebConversationRuntime(
   const downloadListeners = new Set<(progress: AttachmentDownloadProgress) => void>();
   const attachmentMedia = createWebAttachmentMedia(remote, hostId, undefined, imageCopiesSupported);
   const files = createWebAttachmentFiles(remote, hostId, attachmentMedia);
-  let importing: { cancelled: boolean; serverId: string } | undefined;
-  let importBusy = false;
-  async function runImport<T>(run: () => Promise<T>): Promise<T> {
-    importBusy = true;
+  let importing: AttachmentImportJob | undefined;
+  async function runImport<T>(serverId: string, run: (job: AttachmentImportJob) => Promise<T>): Promise<T> {
+    importing = { serverId, cancelled: false };
     try {
-      return await run();
+      return await run(importing);
     } finally {
-      importBusy = false;
+      importing = undefined;
     }
   }
   async function cancelImportFiles() {
@@ -305,29 +309,25 @@ export function createWebConversationRuntime(
       await remote.cancelUpload();
     } catch {}
   }
-  async function uploadFiles(
-    files: readonly File[],
-    serverId: string,
-    stopped: () => boolean,
-  ): Promise<AttachmentSummary[] | null> {
-    const attachments: AttachmentSummary[] = [];
-    const discard = async () => {
-      if (hostId() === serverId)
-        await Promise.allSettled(attachments.map((attachment) => remote.discard(attachment.id)));
-    };
+  async function uploadFiles(job: AttachmentImportJob, batch: readonly File[]) {
+    const uploaded: AttachmentSummary[] = [];
+    const active = () => !job.cancelled && job.serverId === hostId();
+    let complete = false;
     try {
-      for (const file of files) {
-        if (stopped() || hostId() !== serverId) break;
-        attachments.push(await remote.upload(file));
+      for (const file of batch) {
+        if (!active()) return null;
+        const draft = await remote.upload(file);
+        uploaded.push(draft);
       }
-    } catch (error) {
-      await discard();
-      throw error;
+      complete = active();
+      return complete ? uploaded : null;
+    } finally {
+      if (!complete && job.serverId === hostId()) {
+        await Promise.allSettled(uploaded.map(({ id }) => remote.discard(id)));
+      }
     }
-    if (!stopped() && hostId() === serverId) return attachments;
-    await discard();
-    return null;
   }
+
   const failedImports = new Map<string, { serverId: string; files: readonly File[] }>();
   let cancelGeneration = 0;
   const announceImport = (requestId: string, serverId: string, files: readonly File[], retryable: boolean) =>
@@ -358,19 +358,17 @@ export function createWebConversationRuntime(
   }
   async function runImportFiles(requestId: string, serverId: string, files: readonly File[], retryable: boolean) {
     failedImports.delete(requestId);
-    if (importBusy) {
+    if (importing) {
       if (retryable) failedImports.set(requestId, { serverId, files });
       emit({ type: "error", serverId, requestId, message: currentText().t("error.remote.attachmentBusy") });
       return;
     }
-    await runImport(async () => {
-      const job = { cancelled: false, serverId };
-      importing = job;
+    await runImport(serverId, async (job) => {
       try {
         if (files.length > INPUT_LIMITS.attachments)
           throw new Error(currentText().t("webClient.error.attachmentLimit", { limit: INPUT_LIMITS.attachments }));
-        const attachments = await uploadFiles(files, serverId, () => job.cancelled);
-        emit({ type: "completed", serverId, requestId, attachments: attachments ?? [] });
+        const attachments = (await uploadFiles(job, files)) ?? [];
+        emit({ type: "completed", serverId, requestId, attachments });
       } catch (error) {
         if (job.cancelled) {
           emit({ type: "completed", serverId, requestId, attachments: [] });
@@ -383,8 +381,6 @@ export function createWebConversationRuntime(
           requestId,
           message: error instanceof Error ? error.message : currentText().t("webClient.error.fileTransfer"),
         });
-      } finally {
-        importing = undefined;
       }
     });
   }
@@ -427,22 +423,21 @@ export function createWebConversationRuntime(
     agent: {
       ...messageLinks,
       importAttachmentData: async (data, serverId) => {
-        if (importBusy) throw new Error(currentText().t("error.remote.attachmentBusy"));
-        return runImport(async () => {
-          if (serverId !== hostId()) throw new Error(currentText().t("webClient.error.hostChanged"));
-          const files = data.map((file) => new File([new Uint8Array(file.bytes)], file.name, { type: file.mimeType }));
-          const job = { cancelled: false, serverId };
-          importing = job;
+        if (importing) throw new Error(currentText().t("error.remote.attachmentBusy"));
+        const hostChanged = () => new Error(currentText().t("webClient.error.hostChanged"));
+        if (serverId !== hostId()) throw hostChanged();
+        return runImport(serverId, async (job) => {
+          const batch = data.map(
+            ({ bytes, mimeType: type, name }) => new File([new Uint8Array(bytes)], name, { type }),
+          );
           try {
-            const attachments = await uploadFiles(files, serverId, () => job.cancelled).catch((error: unknown) => {
-              if (job.cancelled) return null;
-              throw error;
-            });
+            const uploaded = await uploadFiles(job, batch);
             if (job.cancelled) return [];
-            if (!attachments) throw new Error(currentText().t("webClient.error.hostChanged"));
-            return attachments;
-          } finally {
-            importing = undefined;
+            if (uploaded === null) throw hostChanged();
+            return uploaded;
+          } catch (error) {
+            if (job.cancelled) return [];
+            throw error;
           }
         });
       },

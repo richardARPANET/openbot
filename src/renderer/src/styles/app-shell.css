@@ -1178,18 +1178,23 @@ textarea {
   min-width: 280px;
 }
 
+.server-menu-credits-buy,
 .server-menu-row {
   gap: var(--openbot-space-2);
 }
 
-.server-menu-mark {
-  position: relative;
+.server-menu-mark,
+.server-menu-hidden-folder-icon {
   display: grid;
   width: 20px;
   height: 20px;
   flex: 0 0 auto;
-  overflow: hidden;
   place-items: center;
+}
+
+.server-menu-mark {
+  position: relative;
+  overflow: hidden;
   border-radius: var(--openbot-radius-pill);
 }
 
@@ -1216,11 +1221,6 @@ textarea {
 }
 
 .server-menu-hidden-folder-icon {
-  display: grid;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 auto;
-  place-items: center;
   color: var(--openbot-text-secondary);
 }
 
@@ -1236,6 +1236,7 @@ textarea {
   color: var(--openbot-text-muted);
 }
 
+.server-menu-credits-buy-label,
 .server-menu-name {
   min-width: 0;
   flex: 1 1 auto;
@@ -1278,7 +1279,6 @@ textarea {
   display: flex;
   min-height: var(--openbot-control-lg);
   align-items: center;
-  gap: var(--openbot-space-2);
   padding-block: var(--openbot-space-0-5);
   padding-inline: var(--ui-menu-inset) var(--openbot-space-1);
 }
@@ -1301,13 +1301,8 @@ textarea {
 }
 
 .server-menu-credits-buy-label {
-  min-width: 0;
-  flex: 1 1 auto;
-  overflow: hidden;
   font-size: var(--openbot-text-lg);
   line-height: var(--openbot-leading-lg);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ui-action-menu .server-menu-credits-buy [role="menuitem"].server-menu-credits-get {
@@ -1806,8 +1801,7 @@ textarea {
   cursor: grabbing;
 }
 
-.agent-list[data-sidebar-dragging="chat"] .sidebar-section-toggle,
-.agent-list[data-sidebar-dragging="person"] .sidebar-section-toggle {
+.agent-list:is([data-sidebar-dragging="person"], [data-sidebar-dragging="chat"]) .sidebar-section-toggle {
   pointer-events: none;
 }
 

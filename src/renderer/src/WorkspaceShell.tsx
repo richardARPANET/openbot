@@ -503,7 +503,7 @@ export function WorkspaceShell(props: {
               </Show>
             </Show>
           }
-          page={<WindowPageView onFollowUps={followUps.action()} />}
+          page={<WindowPageView followUps={followUps.search()} />}
           after={
             <>
               <ThreadDeleteConfirmation tabs={threadTabs} />

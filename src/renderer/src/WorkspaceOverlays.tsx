@@ -1354,28 +1354,42 @@ function RemoteDesktop() {
     selectRemoteDesktopDisplay,
   } = useRemoteDesktop();
 
+  const target = () => (platform.landingPreview ? undefined : remoteDesktopWorkspaceServer()?.id);
+  const viewerPlatform = () => platform.appInfo()?.platform ?? "darwin";
+  const actions = {
+    onHide: hideRemoteDesktopWorkspace,
+    onDisconnect: () => disconnectRemoteDesktopWorkspace(),
+    onRetry: retryRemoteDesktopWorkspace,
+    onSelectDisplay: selectRemoteDesktopDisplay,
+  };
+
+  function viewer(id: string) {
+    const initial = untrack(remoteDesktopWorkspaceServer);
+    if (!initial || initial.id !== id) return null;
+    const server = createMemo<ServerSummary>((last) => {
+      const current = remoteDesktopWorkspaceServer();
+      return current?.id === id ? current : (last ?? initial);
+    });
+    return (
+      <Loading>
+        <RemoteDesktopWorkspace
+          {...actions}
+          server={server()}
+          session={remoteDesktopWorkspaceSession()}
+          platform={viewerPlatform()}
+          visible={remoteDesktopWorkspaceVisible()}
+          connecting={id === remoteDesktopConnectingServerId()}
+          connectionErrorCode={remoteDesktopConnectionErrorCode()}
+          connectionError={remoteDesktopConnectionError()}
+          onViewerState={(state) => reportRemoteDesktopViewerFailed(state === "error")}
+        />
+      </Loading>
+    );
+  }
+
   return (
-    <Show when={!platform.landingPreview && remoteDesktopWorkspaceServer()?.id} keyed>
-      <Show when={remoteDesktopWorkspaceServer()}>
-        {(server) => (
-          <Loading>
-            <RemoteDesktopWorkspace
-              visible={remoteDesktopWorkspaceVisible()}
-              platform={platform.appInfo()?.platform ?? "darwin"}
-              server={server()}
-              session={remoteDesktopWorkspaceSession()}
-              connecting={remoteDesktopConnectingServerId() === server().id}
-              connectionError={remoteDesktopConnectionError()}
-              connectionErrorCode={remoteDesktopConnectionErrorCode()}
-              onHide={hideRemoteDesktopWorkspace}
-              onViewerState={(state) => reportRemoteDesktopViewerFailed(state === "error")}
-              onDisconnect={() => disconnectRemoteDesktopWorkspace()}
-              onRetry={retryRemoteDesktopWorkspace}
-              onSelectDisplay={selectRemoteDesktopDisplay}
-            />
-          </Loading>
-        )}
-      </Show>
+    <Show keyed when={target()}>
+      {viewer}
     </Show>
   );
 }

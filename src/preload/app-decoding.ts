@@ -611,9 +611,8 @@ export function decodeExternalLinkFallback(value: unknown): ExternalLinkFallback
 }
 
 export function decodeRemoteSessionReusePreference(value: unknown): RemoteSessionReusePreference {
-  return {
-    keepBetweenRuns: requiredBoolean(decodeRecord(value, "remote session preference"), "keepBetweenRuns"),
-  };
+  const preference = decodeRecord(value, "remote session preference");
+  return { keepBetweenRuns: requiredBoolean(preference, "keepBetweenRuns") };
 }
 
 export function decodeRemoteNetworkRouteState(value: unknown): RemoteNetworkRouteState {

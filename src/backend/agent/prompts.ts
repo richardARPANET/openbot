@@ -357,22 +357,17 @@ export function codexAppNeedsAutoReview(item: unknown): boolean {
   });
 }
 
-const CODEX_MCP_TOOL_CALL_APPROVAL_KIND = "mcp_tool_call";
-
 export const MCP_TOOL_CONSENT_ALLOW_ONCE: Record<string, string[]> = {
   [MCP_ELICITATION_DECISION_QUESTION_ID]: [MCP_ELICITATION_ALLOW_ONCE],
 };
 
 export function mcpToolCallConsent(params: unknown): boolean {
-  const mode = getString(params, "mode") ?? "form";
-  const meta = getRecord(params, "_meta");
-  const properties = getRecord(getRecord(params, "requestedSchema"), "properties");
-  return (
-    (mode === "form" || mode === "openai/form") &&
-    properties !== null &&
-    Object.keys(properties).length === 0 &&
-    getString(meta, "codex_approval_kind") === CODEX_MCP_TOOL_CALL_APPROVAL_KIND
-  );
+  const mode = getString(params, "mode");
+  if (mode !== null && mode !== "form" && mode !== "openai/form") return false;
+  if (getString(getRecord(params, "_meta"), "codex_approval_kind") !== "mcp_tool_call") return false;
+  const schema = getRecord(params, "requestedSchema");
+  const fields = getRecord(schema, "properties");
+  return fields !== null && Object.keys(fields).length === 0;
 }
 
 export function mcpElicitationResult(
@@ -467,6 +462,11 @@ export function questionPromptText(questions: AgentPromptQuestion[], resolution:
     .join("\n\n");
 }
 
+function answerValues(answers: Record<string, string[]>, id: string): string[] {
+  const entry = Object.hasOwn(answers, id) ? answers[id] : undefined;
+  return entry ?? [];
+}
+
 export function promptResolution(
   questions: AgentPromptQuestion[],
   answers: Record<string, string[]>,
@@ -476,7 +476,7 @@ export function promptResolution(
     status: "answered",
     responses: Object.fromEntries(
       questions.map((question) => {
-        const values = answers[question.id] ?? [];
+        const values = answerValues(answers, question.id);
         if (values.length === 0) return [question.id, { status: "skipped" }];
         return [question.id, question.isSecret ? { status: "answered" } : { status: "answered", answers: [...values] }];
       }),
@@ -489,7 +489,7 @@ export function dynamicPromptResult(
   answers: Record<string, string[]>,
 ): DynamicToolResult {
   const responses = questions.map((question) => {
-    const values = answers[question.id] ?? [];
+    const values = answerValues(answers, question.id);
     const asked = { id: question.id, question: question.question };
     return values.length > 0 ? { ...asked, status: "answered", answer: values } : { ...asked, status: "skipped" };
   });
@@ -536,7 +536,7 @@ export function detachedPromptResult(
 export function lateAnswerText(questions: AgentPromptQuestion[], answers: Record<string, string[]>): string {
   return questions
     .flatMap((question) => {
-      const values = answers[question.id] ?? [];
+      const values = answerValues(answers, question.id);
       if (values.length === 0) return [];
       return [`${quoted(question.question)}\n\n${values.join(", ")}`];
     })
@@ -609,34 +609,44 @@ export function userMessagePromptResult(
   return { success: true, contentItems: [{ type: "inputText", text: JSON.stringify(value) }] };
 }
 
-export type UiBlockPromptOutcome =
-  | { status: "answered"; blockId: string; response: UiBlockResponse; preview?: string | undefined }
-  | { status: "skipped" | "expired"; blockId: string };
+export type UiBlockPromptOutcome = { blockId: string } & (
+  | { status: "answered"; response: UiBlockResponse; preview?: string | undefined }
+  | { status: "skipped" | "expired" }
+);
+
+function blockResultValue(outcome: UiBlockPromptOutcome) {
+  switch (outcome.status) {
+    case "skipped":
+      return { status: outcome.status, blockId: outcome.blockId };
+    case "expired":
+      return {
+        status: outcome.status,
+        blockId: outcome.blockId,
+        next: "The block closed before the user answered. Ask again only if you still need the answer.",
+      };
+    case "answered":
+      return {
+        status: outcome.status,
+        blockId: outcome.blockId,
+        ...outcome.response,
+        ...(outcome.preview
+          ? {
+              preview: outcome.preview,
+              next: "The user edited the preview. For the chosen action, use this text exactly, not your draft.",
+            }
+          : outcome.response.actionId === UI_CONFIRM_EDIT_ACTION_ID
+            ? { next: "The user wants changes to the preview. Ask what to change." }
+            : {}),
+      };
+  }
+}
 
 export function uiBlockPromptResult(outcome: UiBlockPromptOutcome): DynamicToolResult {
-  const value =
-    outcome.status === "answered"
-      ? {
-          status: outcome.status,
-          blockId: outcome.blockId,
-          ...outcome.response,
-          ...(outcome.preview
-            ? {
-                preview: outcome.preview,
-                next: "The user edited the preview. For the chosen action, use this text exactly, not your draft.",
-              }
-            : outcome.response.actionId === UI_CONFIRM_EDIT_ACTION_ID
-              ? { next: "The user wants changes to the preview. Ask what to change." }
-              : {}),
-        }
-      : outcome.status === "expired"
-        ? {
-            status: outcome.status,
-            blockId: outcome.blockId,
-            next: "The block closed before the user answered. Ask again only if you still need the answer.",
-          }
-        : { status: outcome.status, blockId: outcome.blockId };
-  return { success: outcome.status !== "expired", contentItems: [{ type: "inputText", text: JSON.stringify(value) }] };
+  const text = JSON.stringify(blockResultValue(outcome));
+  return {
+    success: outcome.status !== "expired",
+    contentItems: [{ type: "inputText", text }],
+  };
 }
 
 export const API_KEY_FIELD_ID = "key";

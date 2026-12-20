@@ -151,13 +151,10 @@ export function createActivityStore(deps: ActivityStoreDeps) {
     }
     const known = deps.turnRuntimes.get(key);
     if (known?.turnId === turnId) return known;
-    const runtime = untrack(() => ({
-      turnId,
-      provider: agent.provider,
-      model: agent.model,
-      reasoningEffort: agent.reasoningEffort,
-      providerAccountId: agent.providerAccountId,
-    }));
+    const runtime = untrack((): TurnRuntime => {
+      const { provider, providerAccountId, model, reasoningEffort } = agent;
+      return { turnId, provider, model, reasoningEffort, providerAccountId };
+    });
     deps.turnRuntimes.set(key, runtime);
     return runtime;
   });

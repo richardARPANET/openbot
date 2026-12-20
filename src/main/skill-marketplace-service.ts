@@ -255,6 +255,17 @@ export class SkillMarketplaceService {
     });
   }
 
+  #reportInstall(skillId: string, receiptId: string): Effect.Effect<void> {
+    if (skillId.startsWith("local-skill-") || isGithubSkillId(skillId)) return Effect.void;
+    const url = `/v1/skills/${encodeURIComponent(skillId)}/install`;
+    const request = {
+      method: "POST",
+      body: JSON.stringify({ receiptId }),
+      headers: { "Content-Type": "application/json" },
+    };
+    return this.auth.requestAuthorized(url, request, decodeInstalledReceipt).pipe(Effect.ignore);
+  }
+
   #availableVersion(skillId: string): Effect.Effect<number, SkillMarketplaceFailure> {
     return skillId.startsWith("local-skill-")
       ? Effect.suspend(() => this.requireLocalLibrary().revision(skillId)).pipe(toSkillMarketplaceFailure)
@@ -573,14 +584,7 @@ export class SkillMarketplaceService {
       if (replacedId) delete lock.skills[replacedId];
       lock.skills[detail.id] = entry;
       yield* writeLock(agent.workspacePath, lock);
-      if (!detail.id.startsWith("local-skill-") && !isGithubSkillId(detail.id))
-        yield* this.auth
-          .requestAuthorized(
-            `/v1/skills/${encodeURIComponent(detail.id)}/install`,
-            { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ receiptId }) },
-            decodeInstalledReceipt,
-          )
-          .pipe(Effect.catchTag("CentralAuthOperationError", () => Effect.void));
+      yield* this.#reportInstall(detail.id, receiptId);
       yield* this.refreshAgentRuntime(agent.id).pipe(toSkillMarketplaceFailure);
       return toInstalledSkill(entry, detail.version, "installed", entry.description);
     });

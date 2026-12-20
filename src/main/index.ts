@@ -343,8 +343,10 @@ if (developmentRemoteDebuggingPort) {
   app.commandLine.appendSwitch("remote-debugging-port", developmentRemoteDebuggingPort);
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
 }
-if (configureLinuxPasswordStore())
-  logger.info(`No Chromium keyring for "${process.env.XDG_CURRENT_DESKTOP ?? ""}"; using gnome-libsecret.`);
+if (configureLinuxPasswordStore()) {
+  const desktop = process.env.XDG_CURRENT_DESKTOP ?? "";
+  logger.info(`Using gnome-libsecret because Chromium did not select a keyring for "${desktop}".`);
+}
 if (commandLineUserDataDirectory) {
   app.setPath("userData", resolve(commandLineUserDataDirectory));
 } else if (!app.isPackaged) {
@@ -637,6 +639,11 @@ function quitGuard(): QuitGuard {
   return services?.appBehavior.quitGuard ?? DEFAULT_QUIT_GUARD;
 }
 
+function resetRendererSession(): void {
+  deepLinkReceiverReady = false;
+  filePreviewPages.clear();
+}
+
 const windows = createMainWindowController({
   holder: windowHolder,
   statePath: join(app.getPath("userData"), MAIN_WINDOW_STATE_FILE),
@@ -651,13 +658,9 @@ const windows = createMainWindowController({
   getServices: () => services,
   getTranslate: () => services?.language.translate ?? translateFor(resolveLocale("system", app.getLocale())),
   getLayoutDirection: () => localeDirection(services?.language.locale ?? resolveLocale("system", app.getLocale())),
-  onRendererLoadStarted: () => {
-    deepLinkReceiverReady = false;
-    filePreviewPages.clear();
-  },
+  onRendererLoadStarted: resetRendererSession,
   onRendererGone: () => {
-    deepLinkReceiverReady = false;
-    filePreviewPages.clear();
+    resetRendererSession();
     services?.browser.releaseUserControlHeldBy({ kind: "local" });
   },
   onMainWindowCreated: (window) => {
@@ -1029,6 +1032,7 @@ function registerIpcHandlers({
     ...browserDockIpcHandlers({ browserDock }),
     ...computerUseIpcHandlers({
       cuaDriver,
+      mainRendererIds: () => agentDock.mainRendererIds,
       hasScreenRecordingAccess: () =>
         process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") === "granted",
       openExternal: (url) => shell.openExternal(url),
@@ -1971,16 +1975,18 @@ if (!hasSingleInstanceLock) {
       remoteServers.on("remoteChatContent", forwardRemoteChatContent);
       remoteServers.on("attachmentDownload", forwardAttachmentDownload);
       remoteServers.on("attachmentImportProgress", forwardAttachmentImportProgress);
-      void Effect.runPromise(
-        built.centralAuthInitialization.pipe(
-          Effect.flatMap(() =>
-            Effect.sync(() => {
-              if (built.centralAuth.getState().status === "signed_in") remoteServers.connectActiveServer();
-            }),
-          ),
-          Effect.catch(() => Effect.void),
-        ),
-      ).catch((error) => logger.warn("Unable to start the selected server's connection:", toLogValue(error)));
+      const connectAfterSignIn = built.centralAuthInitialization.pipe(
+        Effect.match({
+          onFailure: () => undefined,
+          onSuccess: () => {
+            const account = built.centralAuth.getState();
+            if (account.status === "signed_in") remoteServers.connectActiveServer();
+          },
+        }),
+      );
+      void Effect.runPromise(connectAfterSignIn).catch((error) =>
+        logger.warn("Unable to start the selected server's connection:", toLogValue(error)),
+      );
       updater.on("status", forwardUpdateStatus);
       updater.on("status", (status) => {
         if (!shutdownStarted || status.errorCode !== "install_failed") return;
@@ -2448,14 +2454,11 @@ function forceExitAfterShutdownDeadline(deadlineMs: number): void {
   }, deadlineMs);
 }
 
-const LOG_FLUSH_DEADLINE_MS = 2_000;
-
 function exitAfterLogFlush(): void {
-  void Effect.runPromise(
-    Effect.all([flushMainLog(), services ? services.updater.flushLog() : Effect.void], {
-      concurrency: "unbounded",
-    }).pipe(Effect.timeoutOption(LOG_FLUSH_DEADLINE_MS)),
-  ).finally(() => app.exit(startHaltExitCode ?? 0));
+  const updateLog = services?.updater.flushLog() ?? Effect.void;
+  const logs = Effect.zip(flushMainLog(), updateLog, { concurrent: true });
+  const flush = Effect.timeoutOption(logs, "2 seconds");
+  void Effect.runPromise(flush).finally(() => app.exit(startHaltExitCode ?? 0));
 }
 
 function holdRoutinesOverUpdateRestart(): void {

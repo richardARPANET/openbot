@@ -741,18 +741,18 @@ export function createWebWorkspace(
             draft.prompts = draft.prompts.filter((item) => String(item.requestId) !== String(event.requestId));
           });
         } else if (event.type === "turn-progress") {
+          const { turnId, error } = event;
+          const detail = cleanAgentMessageText(event.detail);
           setState((draft) => {
             draft.progress[event.agentId] = {
-              turnId: event.turnId,
-              detail: cleanAgentMessageText(event.detail),
+              turnId,
+              detail,
               ...(event.running ? { running: true } : {}),
               ...(event.activity ? { activity: event.activity } : {}),
               ...(event.retry ? { retry: event.retry } : {}),
             };
           });
-          setStepLines((current) =>
-            appendTurnStepLine(current, event.turnId, cleanAgentMessageText(event.detail), event.error),
-          );
+          setStepLines((lines) => appendTurnStepLine(lines, turnId, detail, error));
         } else if (event.type === "turn-started") {
           setState((draft) => {
             delete draft.progress[event.agentId];

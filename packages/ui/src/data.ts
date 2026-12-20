@@ -5,6 +5,7 @@ import type {
   AgentExchangeSummary,
   AgentInstructionsChange,
   AgentModelId,
+  AgentPendingRuntime,
   AgentReasoningEffort,
   AgentTask,
   AttachmentSummary,
@@ -14,6 +15,7 @@ import type {
   ChannelRoutingConversationEvent,
   ClientAgentSummary,
   ConversationMemoryChange,
+  ConversationMessage,
   ConversationMessageSender,
   ConversationNearPayment,
   ConversationPlan,
@@ -36,7 +38,6 @@ import type {
   SkillSuggestionEvent,
   VideoGenerationInfo,
 } from "@openbot/contracts/ipc";
-import type { ConversationUiBlock } from "@openbot/contracts/ui-blocks";
 import type { MeetTranscript } from "@openbot/team-client/meet-transcript";
 
 export type MessageKind =
@@ -137,17 +138,17 @@ export interface RoutineRunCardControls {
   onStop?: (() => void) | undefined;
 }
 
-export interface RoutineRunMarkerModel {
-  card?: boolean;
+export interface RoutineRunMarkerModel extends Omit<RoutineRunConversationEvent, "status">, RoutineRunMarkerTransition {
   kind: "routine-run";
   sourceAgentId: string | null;
-  routineId: string;
-  runId: string;
-  routineName: string;
-  status: "queued" | RoutineRunConversationEvent["status"];
-  timestamp: string;
-  previousTransitions?: RoutineRunMarkerTransition[];
+  previousTransitions?: Array<RoutineRunMarkerTransition>;
   expanded?: boolean;
+  card?: boolean;
+}
+
+interface RoutineRunList {
+  timestamp: string;
+  runs: { id: string; marker: RoutineRunMarkerModel }[];
 }
 
 export type ChatActionMarkerModel =
@@ -172,19 +173,9 @@ export type ChatActionMarkerModel =
       timestamp: string;
     }
   | RoutineRunMarkerModel
-  | {
-      kind: "routine-run-cards";
-      runs: Array<{ id: string; marker: RoutineRunMarkerModel }>;
-      timestamp: string;
-    }
-  | {
-      kind: "routine-run-group";
-      routineId: string;
-      routineName: string;
-      runs: Array<{ id: string; marker: RoutineRunMarkerModel }>;
-      timestamp: string;
-      expanded?: boolean;
-    }
+  | (RoutineRunList & { kind: "routine-run-cards" })
+  | (RoutineRunList &
+      Pick<RoutineRunMarkerModel, "routineId" | "routineName" | "expanded"> & { kind: "routine-run-group" })
   | {
       kind: "activity-group";
       groupId: string;
@@ -285,7 +276,7 @@ export interface AgentMessage {
   imageGeneration?: ImageGenerationInfo | undefined;
   videoGeneration?: VideoGenerationInfo | undefined;
   questionPrompt?: ConversationQuestionPrompt | undefined;
-  uiBlock?: ConversationUiBlock;
+  uiBlock?: NonNullable<ConversationMessage["uiBlock"]>;
   nearPayment?: ConversationNearPayment | undefined;
   citations?: MessageCitation[];
   exchange?: AgentExchangeSummary | undefined;
@@ -337,7 +328,7 @@ export interface AgentProfile {
   additionalFolders?: ClientAgentSummary["additionalFolders"];
   excludedFolders?: ClientAgentSummary["excludedFolders"];
   usageLimitReturn?: ClientAgentSummary["usageLimitReturn"];
-  pendingRuntime?: ClientAgentSummary["pendingRuntime"];
+  pendingRuntime?: AgentPendingRuntime | undefined;
   threadId: string | null;
   workspacePath?: string;
   avatarSeed: string;

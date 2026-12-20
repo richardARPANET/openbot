@@ -345,11 +345,12 @@ export interface FilePreview {
   pageUrl?: string;
 }
 
+const previewOrigin = "openbot-visual://preview/";
+const previewIdentifier = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
+
 export function isFilePreviewPageUrl(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^openbot-visual:\/\/preview\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(value)
-  );
+  if (typeof value !== "string" || !value.startsWith(previewOrigin)) return false;
+  return previewIdentifier.test(value.slice(previewOrigin.length));
 }
 
 export function filePreviewKindForFile(name: string, mimeType: string): FilePreviewKind {

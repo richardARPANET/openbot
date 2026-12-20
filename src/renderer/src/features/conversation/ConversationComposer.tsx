@@ -76,7 +76,7 @@ import { screenAskForChat } from "../screen-ask/screen-ask-preference";
 import { speechReading } from "../speech/speech-playback";
 import { stopSpokenReply } from "../speech/speech-replies";
 import { ConversationBrowserTabNotice } from "./ConversationBrowserTabNotice";
-import { copyComposerSelection, readComposerCopy } from "./composer-clipboard";
+import { copyComposerSelection, pasteComposerCopy } from "./composer-clipboard";
 import { createComposerResize } from "./composer-resize";
 import { useConversationController } from "./conversation-controller-context";
 import { composerDraftKey } from "./conversation-keys";
@@ -544,30 +544,24 @@ export function ConversationComposer() {
     return JSON.stringify([props.agent?.provider, agentAccountId(), email]);
   };
   const usageNotice = () => {
-    const spent = usageExhausted();
-    return spent &&
-      !signInRequired() &&
-      spent.covers &&
-      dismissedUsageLimits[usageNoticeAccount()]?.[currentChatConversationKey() ?? ""] !== spent.key
-      ? spent
-      : null;
+    const limit = usageExhausted();
+    if (!limit?.covers || signInRequired()) return null;
+    const chat = currentChatConversationKey() ?? "";
+    return dismissedUsageLimits[usageNoticeAccount()]?.[chat] === limit.key ? null : limit;
   };
-  createEffect(
-    () => ({
-      account: usageNoticeAccount(),
-      spent: usageExhausted(),
-      loaded: props.accountUsage?.limits.some(
-        (limit) => agentUsageLimit(limit) && (limit.primary !== null || limit.secondary !== null),
-      ),
-    }),
-    ({ account, spent, loaded }) => {
-      if (loaded && !spent) {
-        setDismissedUsageLimits((state) => {
-          delete state[account];
-        });
-      }
-    },
-  );
+  const recoveredAccount = () => {
+    if (usageExhausted()) return null;
+    const reported = props.accountUsage?.limits.some(
+      (limit) => agentUsageLimit(limit) && (limit.primary !== null || limit.secondary !== null),
+    );
+    return reported ? usageNoticeAccount() : null;
+  };
+  createEffect(recoveredAccount, (account) => {
+    if (account === null) return;
+    setDismissedUsageLimits((dismissed) => {
+      delete dismissed[account];
+    });
+  });
   createEffect(
     () => usageExhausted()?.resetsAt ?? null,
     (resetsAt) => {
@@ -599,12 +593,12 @@ export function ConversationComposer() {
     if (step.total === 1) return t("composer.send.answer");
     return step.current < step.total ? t("composer.send.nextQuestion") : t("composer.send.answers");
   };
-  const sendKeyShortcuts = () =>
-    voicePhase() === "recording" ? undefined : sendShortcutAriaKey(deviceSendShortcut(props.platform));
+  const shortcut = () => deviceSendShortcut(props.platform);
+  const sendKeyShortcuts = () => (voicePhase() === "recording" ? undefined : sendShortcutAriaKey(shortcut()));
   const sendTitle = () =>
     voicePhase() === "recording"
       ? undefined
-      : t(sendShortcutHintKey(deviceSendShortcut(props.platform), editingDeliveryId() ? "save" : "send"));
+      : t(sendShortcutHintKey(shortcut(), editingDeliveryId() ? "save" : "send"));
   const sendFromButton = () => {
     submitComposer();
     if (!usesTouchLayout()) setComposerFocusRequest((current) => current + 1);
@@ -1040,17 +1034,14 @@ export function ConversationComposer() {
               }}
               onSubmit={submitComposer}
               onSteer={steerOnTab()}
-              sendShortcut={deviceSendShortcut(props.platform)}
+              sendShortcut={shortcut()}
               dictation={{ text: voiceLiveText(), final: voicePhase() === "transcribing" }}
               onPasteFiles={(files, selection, text) => pasteFiles(files, selection, undefined, text)}
               onCopyAttachments={(clipboard, text, attachments, remaining) => {
                 const copied = copyComposerSelection(clipboard, text, attachments, props.runtime?.previewAttachment);
                 if (remaining !== undefined) releaseCutAttachments(attachments, remaining, copied);
               }}
-              onPasteAttachments={(clipboard, selection) => {
-                const copy = readComposerCopy(clipboard);
-                return copy ? pasteFiles(copy.files, selection, copy) : undefined;
-              }}
+              onPasteAttachments={(clipboard, selection) => pasteComposerCopy(clipboard, selection, pasteFiles)}
               onOpenAttachment={(attachment) =>
                 canPreviewAttachment(attachment)
                   ? void previewAttachment(attachment)

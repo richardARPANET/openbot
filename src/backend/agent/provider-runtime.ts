@@ -1134,9 +1134,7 @@ export class ProviderRuntime implements ProviderPort {
   }
 
   readonly refreshModels = Effect.fn("ProviderRuntime.refreshModels")(function* (this: ProviderRuntime) {
-    const fresh = yield* this.#refreshModelCatalog();
-    this.#setStatus({});
-    return fresh;
+    return yield* this.#refreshModelCatalog().pipe(Effect.tap(() => Effect.sync(() => this.#setStatus({}))));
   }).bind(this);
 
   createProfileClient(provider: AgentProvider, accountId?: string): AgentClient {
@@ -1504,9 +1502,9 @@ export class ProviderRuntime implements ProviderPort {
       this.#logUsageFailure(provider),
     );
     const limit = usage ? usage.limits[0] : undefined;
-    if (limit && (limit.primary || limit.secondary)) {
+    if (usage && limit && (limit.primary || limit.secondary)) {
       const own = { ...limit, id: provider };
-      this.#lastUsage.set(provider, own);
+      this.#keepUsage(provider, usage);
       this.#emit({ type: "usage-changed", usage: { limits: [structuredClone(own)] } });
     }
     return outcome;
@@ -1591,6 +1589,7 @@ export class ProviderRuntime implements ProviderPort {
     this.#usageUnreported.delete(provider);
     this.#usageReadFailed.delete(provider);
     this.#lastUsage.set(provider, { ...limit, id: provider });
+    this.#usageGate(provider).recordReading();
   }
 
   #noteUsageReadFailure(provider: AgentProvider, error: { readonly cause: unknown }, forgets: number): void {
@@ -2169,6 +2168,26 @@ export class ProviderRuntime implements ProviderPort {
       ...(pool.strategy ? { strategy: pool.strategy } : {}),
       accountModels: true,
     };
+  }
+
+  remainingForBackground(provider: AgentProvider, accountId: string | undefined, model: string): number | null {
+    if (!accountUsageCoversModel(provider, model)) return null;
+    const account = this.#providerAccounts?.account(provider, accountId);
+    const limit = account
+      ? this.#providerAccounts?.recentUsage(account.id)
+      : (accountId && accountId !== DEFAULT_PROVIDER_ACCOUNT_ID) ||
+          this.#usageReadFailed.has(provider) ||
+          this.#usageUnreported.has(provider) ||
+          !this.#usageGate(provider).hasRecentReading()
+        ? null
+        : this.#lastUsage.get(provider);
+    if (!limit || limit.readFailed || usageWindowHasReset(limit)) return null;
+    const quota = usageQuotaForModel(limit, model);
+    if (!quota) return null;
+    const windows = [quota.primary, quota.secondary, limit.tertiary].flatMap((window) =>
+      window ? [window.usedPercent] : [],
+    );
+    return windows.length ? Math.max(0, Math.min(100, Math.floor(100 - Math.max(...windows)))) : null;
   }
 
   poolStrategy(provider: AgentProvider): ProviderAccountPoolStrategy {

@@ -3122,18 +3122,17 @@ export class BrowserHost {
       }),
     click: (call, params, hooks) => this.#runInputTool(call, params, hooks),
     type: (call, params, hooks) => this.#runInputTool(call, params, hooks),
-    fill_fields: ({ args }, params) =>
-      Effect.gen({ self: this }, function* () {
-        yield* browserSync(() => this.#requireToolTab(params, args.tabId));
-        const tab = yield* this.#requireTab(args.tabId);
-        const result = yield* runTabFillFields(tab, args.revision, args.fields, args.timeoutMs ?? 10_000, () =>
-          this.#requireToolTab(params, args.tabId),
-        );
-        return {
-          ...snapshotTextResult(this.#snapshotReader(params), result),
-          success: result.status === "completed",
-        };
-      }),
+    fill_fields: ({ args: { tabId, revision, fields, timeoutMs = 10_000 } }, params) => {
+      const authorize = () => this.#requireToolTab(params, tabId);
+      return browserSync(authorize).pipe(
+        Effect.andThen(() => this.#requireTab(tabId)),
+        Effect.flatMap((tab) => runTabFillFields(tab, revision, fields, timeoutMs, authorize)),
+        Effect.map((result) => {
+          const response = snapshotTextResult(this.#snapshotReader(params), result);
+          return { ...response, success: result.status === "completed" };
+        }),
+      );
+    },
     press: (call, params, hooks) => this.#runInputTool(call, params, hooks),
     hover: (call, params, hooks) => this.#runInputTool(call, params, hooks),
     scroll: (call, params, hooks) => this.#runInputTool(call, params, hooks),

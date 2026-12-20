@@ -101,8 +101,7 @@ export function collectProviderUsage(
       baseline: false,
       tokens: {
         uncachedInput: count(value.inputTokens),
-        cachedInput: count(value.cachedReadTokens ?? 0),
-        cacheCreation: count(value.cachedWriteTokens ?? 0),
+        ...acpCacheUsage(value),
         output: count(value.outputTokens),
       },
     });
@@ -123,8 +122,7 @@ export function collectProviderUsage(
       baseline: false,
       tokens: {
         uncachedInput: count(value.inputTokens),
-        cachedInput: count(value.cachedReadTokens ?? 0),
-        cacheCreation: count(value.cachedWriteTokens ?? 0),
+        ...acpCacheUsage(value),
         output: output === null ? null : output + (count(value.thoughtTokens ?? 0) ?? 0),
       },
     });
@@ -227,13 +225,23 @@ export function workflowUsageObserver(
 }
 
 export function sideSessionUsageObserver(
-  kind: "memory-review" | "follow-up" | "finish-check" | "web-search" | "voice-summary" | "thread-title" | "meet-reply",
+  kind:
+    | "memory-review"
+    | "assistance-review"
+    | "assistance-investigation"
+    | "follow-up"
+    | "finish-check"
+    | "web-search"
+    | "voice-summary"
+    | "thread-title"
+    | "meet-reply",
   usage: AgentUsage,
   agentId: string,
   provider: ProviderSession["provider"],
   model: AgentSummary["model"],
+  sessionId = `${kind}:${randomUUID()}`,
 ): (notification: { method: string; params?: unknown }) => void {
-  const session = { id: `${kind}:${randomUUID()}`, provider, createdAt: new Date().toISOString() };
+  const session = { id: sessionId, provider, createdAt: new Date().toISOString() };
   return ({ method, params }) => {
     try {
       collectProviderUsage(usage, { id: agentId, model }, session, method, params);
@@ -243,10 +251,16 @@ export function sideSessionUsageObserver(
   };
 }
 
+function acpCacheUsage({ cachedReadTokens, cachedWriteTokens }: DynamicRecord) {
+  return {
+    cachedInput: count(cachedReadTokens ?? 0),
+    cacheCreation: count(cachedWriteTokens ?? 0),
+  };
+}
+
 function acpTokens(value: DynamicRecord): UsageTokens {
   const input = count(value.inputTokens);
-  const cached = count(value.cachedReadTokens ?? 0);
-  const creation = count(value.cachedWriteTokens ?? 0);
+  const { cachedInput: cached, cacheCreation: creation } = acpCacheUsage(value);
   return {
     uncachedInput:
       input !== null && cached !== null && creation !== null && input >= cached + creation

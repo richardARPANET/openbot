@@ -38,7 +38,7 @@ import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, redactText } from "@openbot/logging";
 import { type CauseCode, classifyFailure, isCauseCode } from "@openbot/telemetry";
 import { classifyUserError, userErrorMessage } from "@openbot/user-errors";
-import { Cause, Deferred, Effect, Exit, Schedule, Schema, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Result, Schedule, Schema, Scope } from "effect";
 import type { AgentClient, AgentProvider } from "../agent-client";
 import type { AgentStore } from "../agent-store";
 import type { BrowserOperationError } from "../browser-effects";
@@ -349,6 +349,7 @@ export interface TurnHooks {
   checkFinish?(agentId: string, input: FinishCheckInput): Effect.Effect<FinishCheckResult | null>;
   requestTimezone?(deliveryId: string): { timezone: string; userTimezone: boolean };
   awaitsChannelResult(agentId: string, taskId: string | null, turnIds: ReadonlySet<string> | null): boolean;
+  briefedTaskWorks(agentId: string, taskId: string | null, turnIds: ReadonlySet<string> | null): boolean;
   routineRunEndedQuiet?(turnId: string): void;
   emitToolUsage(usage: ToolUsageSignal): void;
   turnModel(agentId: string, turnId: string): string | null;
@@ -3571,7 +3572,7 @@ export class TurnLifecycle {
         (waitsHere || this.#hooks.mayContinueOnBackup(agentId)) &&
         (yield* this.#channelsKeepDeliveries(deliveries));
       if (continuesAfterImageLimit) continuesAfterImageLimit = yield* this.#channelsKeepDeliveries(deliveries);
-      const repeatable = limited && running !== undefined && (!running.acted || continuing) && deliveries.length > 0;
+      const repeatable = limited && deliveries.length > 0 && running !== undefined && (continuing || !running.acted);
       const answeredAtLimit = repeatable
         ? deliveries.filter(({ delivery }) => this.#answeredInTurn(agentId, turnId, delivery))
         : [];
@@ -3623,18 +3624,15 @@ export class TurnLifecycle {
             (failover.context.causeCode === "empty_answer" &&
               deliveries.every(({ delivery }) => teammateReply(delivery)))));
       const continuedWork = Effect.gen({ self: this }, function* () {
-        const workSteps = running
-          ? yield* readCapturedSteps(running.client, threadId, turnId).pipe(
-              Effect.timeout("2 seconds"),
-              Effect.map((steps) => steps.get(turnId) ?? ""),
-              Effect.catch((error) =>
-                Effect.sync(() => {
-                  logger.warn("Could not read the interrupted turn's work steps.", { error });
-                  return "";
-                }),
-              ),
-            )
-          : "";
+        let workSteps: string | undefined;
+        if (running) {
+          const history = yield* readCapturedSteps(running.client, threadId, turnId).pipe(
+            Effect.timeout("2 seconds"),
+            Effect.result,
+          );
+          if (Result.isSuccess(history)) workSteps = history.success.get(turnId);
+          else logger.warn("Could not read the interrupted turn's work steps.", { error: history.failure });
+        }
         if (trace) this.#attachTrace(snapshot.messages, turnId, trace);
         const traceSteps = trace
           ? trace.steps
@@ -3701,15 +3699,10 @@ export class TurnLifecycle {
       }
       if (requeue) {
         yield* this.#closeAnswered(snapshot, answeredAtLimit);
-        yield* this.#requeueTurn(
-          agentId,
-          threadId,
-          turnId,
-          snapshot,
-          deliveries.filter((context) => !answeredAtLimit.includes(context)),
-          continuing ? yield* continuedWork : undefined,
-          running?.failureReports,
-        );
+        const answered = new Set(answeredAtLimit);
+        const waiting = deliveries.filter((delivery) => !answered.has(delivery));
+        const resume = continuing ? yield* continuedWork : undefined;
+        yield* this.#requeueTurn(agentId, threadId, turnId, snapshot, waiting, resume, running?.failureReports);
         yield* this.#usageLimits.reached(agentId, resetsAt, model, run);
         this.#hooks.scheduleDrain(agentId);
         return;
@@ -3823,6 +3816,7 @@ export class TurnLifecycle {
       const silentTaskReport =
         settles && running?.acted === false && writesNoAnswer(snapshot, turnId) && this.#ownTaskReports(deliveries);
       if (silentTaskReport) dropEmptyAttempts(snapshot.messages, turnId);
+      const includesRoutine = deliveries.some(({ delivery }) => delivery.sender.kind === "routine");
       const quiet =
         silentTaskReport ||
         (settles &&
@@ -3836,20 +3830,16 @@ export class TurnLifecycle {
               )
             : quietChannelRun
               ? settleQuietChannelTurn(snapshot, turnId)
-              : !channelTurn &&
-                deliveries.every(({ delivery }) => delivery.sender.kind !== "routine") &&
-                dropNoUpdateAnswers(snapshot, turnId)));
-      if (quiet && quietTurn) keepNewest(this.#quietTurns, turnId);
-      if (quiet && quietTurn && deliveries.some(({ delivery }) => delivery.sender.kind === "routine"))
-        this.#hooks.routineRunEndedQuiet?.(turnId);
+              : !channelTurn && !includesRoutine && dropNoUpdateAnswers(snapshot, turnId)));
+      if (quiet && quietTurn) {
+        keepNewest(this.#quietTurns, turnId);
+        if (includesRoutine) this.#hooks.routineRunEndedQuiet?.(turnId);
+      }
       if (settles && running?.unprompted && deliveries.length === 0 && running.continues.length > 0)
         keepNewest(this.#followUpTurns, turnId);
       if (!quiet) this.#quietChannelTurns.delete(turnId);
       const latestAssistant = latestTurnAnswer(snapshot.messages, turnId);
-      const markerAnswer =
-        latestAssistant !== undefined &&
-        deliveries.some(({ delivery }) => delivery.sender.kind === "routine") &&
-        isNoUpdateAnswer(latestAssistant.text);
+      const markerAnswer = includesRoutine && latestAssistant !== undefined && isNoUpdateAnswer(latestAssistant.text);
       let routineDelivery = routineRun ? deliveries[0]?.delivery.id : undefined;
       if (!routineRun && laneTaskId && this.#hooks.isRoutineThread(publicThreadId)) {
         if (deliveries.length) routineDelivery = this.#routineReplySource(deliveries);
@@ -3872,7 +3862,8 @@ export class TurnLifecycle {
         !routineRun &&
         (!taskTurn || laneTaskId !== null) &&
         !this.#mailbox.awaitsTeammate(agentId, laneTaskId, requestTurns) &&
-        !this.#hooks.awaitsChannelResult(agentId, laneTaskId, requestTurns)
+        !this.#hooks.awaitsChannelResult(agentId, laneTaskId, requestTurns) &&
+        !this.#hooks.briefedTaskWorks(agentId, laneTaskId, requestTurns)
           ? this.#planContinues(agentId, laneTaskId, turnId, deliveries, latestAssistant?.text)
           : "no";
       const continueMode: FinishCheckMode =
@@ -3888,7 +3879,8 @@ export class TurnLifecycle {
         continueMode !== "no" &&
         (this.#mailbox.awaitsTeammate(agentId, laneTaskId, null) ||
           this.#teammateWorksInBackground(agentId, laneTaskId) ||
-          this.#hooks.awaitsChannelResult(agentId, laneTaskId, null));
+          this.#hooks.awaitsChannelResult(agentId, laneTaskId, null) ||
+          this.#hooks.briefedTaskWorks(agentId, laneTaskId, null));
       const turnPlan = continuationPlan(
         snapshot.messages.find((message) => message.id === `${turnId}:plan`)?.plan ?? null,
         planMark,
@@ -4110,22 +4102,20 @@ export class TurnLifecycle {
           else this.#lastResults.delete(resultsKey);
         }
       }
-      if (latestAssistant && !markerAnswer && !this.#conversation.isExecutionThread(snapshot.threadId)) {
-        yield* this.#store
-          .updatePreview(agentId, withDashboardPageLinkTitles(latestAssistant.text))
-          .pipe(toTurnOperationFailed);
-        this.#hooks.emit({ type: "agents-changed", agents: this.#hooks.listAgents() });
-      }
-      if (outcome === "completed" && latestAssistant && !quiet && !markerAnswer) {
-        const paths = answerFilePaths(latestAssistant.text);
-        if (paths.length > 0) yield* this.#hooks.attachAnswerFiles(agentId, snapshot, latestAssistant, paths);
+      if (latestAssistant && !markerAnswer) {
+        if (!this.#conversation.isExecutionThread(snapshot.threadId)) {
+          yield* this.#store
+            .updatePreview(agentId, withDashboardPageLinkTitles(latestAssistant.text))
+            .pipe(toTurnOperationFailed);
+          this.#hooks.emit({ type: "agents-changed", agents: this.#hooks.listAgents() });
+        }
+        if (!quiet && outcome === "completed") {
+          const paths = answerFilePaths(latestAssistant.text);
+          if (paths.length) yield* this.#hooks.attachAnswerFiles(agentId, snapshot, latestAssistant, paths);
+        }
       }
       const quietRunSteps =
-        trace &&
-        quiet &&
-        quietTurn &&
-        deliveries.some(({ delivery }) => delivery.sender.kind === "routine") &&
-        traceMessage(snapshot.messages, turnId) === undefined
+        trace && quiet && quietTurn && includesRoutine && traceMessage(snapshot.messages, turnId) === undefined
           ? quietRunStepsMessage(turnId, trace, noUpdateSteps)
           : null;
       if (quietRunSteps) snapshot.messages.push(quietRunSteps);
@@ -4283,11 +4273,7 @@ export class TurnLifecycle {
       } else this.#promptSuggestions.withdraw(threadId, turnId);
       if (proposed?.kind === "check") this.#hooks.emitRuntimeSnapshot();
       if (!channelTurn && !routineRun) {
-        const counts =
-          outcome === "completed" &&
-          !quiet &&
-          !continuation &&
-          deliveries.every(({ delivery }) => delivery.sender.kind !== "routine");
+        const counts = outcome === "completed" && !quiet && !continuation && !includesRoutine;
         const memoryCommitted = memoryChanges.some((change) => change.action !== "notChanged");
         const sideThreadId = taskTurn ? snapshot.threadId : null;
         yield* this.#hooks.conversationTurnEnded(agentId, sideThreadId, counts, memoryCommitted);
@@ -4598,31 +4584,17 @@ export class TurnLifecycle {
         if (isEmptyAttemptText(message, turnId) || (message && failureReports?.has(message.id)))
           snapshot.messages.splice(index, 1);
       }
-    for (const context of deliveries) {
-      const { delivery } = context;
+    for (const { delivery, resumeAfterUsageLimit: earlier } of deliveries) {
       const finishedWork = finished?.get(delivery.id);
-      const continuation = finishedWork
-        ? {
-            ...finishedWork,
-            previousTurnIds: [
-              ...new Set([...(context.resumeAfterUsageLimit?.previousTurnIds ?? []), ...finishedWork.previousTurnIds]),
-            ],
-          }
-        : resumeAfterUsageLimit
-          ? {
-              ...resumeAfterUsageLimit,
-              previousTurnIds: [
-                ...new Set([
-                  ...(context.resumeAfterUsageLimit?.previousTurnIds ?? []),
-                  ...resumeAfterUsageLimit.previousTurnIds,
-                ]),
-              ],
-              workSteps: [context.resumeAfterUsageLimit?.workSteps, resumeAfterUsageLimit.workSteps]
-                .filter(Boolean)
-                .join("\n\n")
-                .slice(-6000),
-            }
-          : undefined;
+      const resume = finishedWork ?? resumeAfterUsageLimit;
+      let continuation: UsageLimitContinuation | undefined;
+      if (resume) {
+        const ids = new Set(earlier?.previousTurnIds);
+        for (const id of resume.previousTurnIds) ids.add(id);
+        continuation = { ...resume, previousTurnIds: [...ids] };
+        if (!finishedWork)
+          continuation.workSteps = [earlier?.workSteps, resume.workSteps].filter(Boolean).join("\n\n").slice(-6000);
+      }
       yield* this.#mailbox
         .requeueRefused(delivery.id, continuation, finishedWork !== undefined)
         .pipe(toTurnOperationFailed);
@@ -4954,7 +4926,7 @@ export class TurnLifecycle {
       else if (mcpTool) running.openMcpTools.set(item.id, mcpTool);
     }
     const failure = completed ? toolFailureText(item, (text) => this.#hooks.redactMcp(text)) : null;
-    this.#observeTraceStep(turnId, item, completed, toolProgress, failure);
+    this.#observeTraceStep(turnId, item, { completed, toolProgress, failure });
     if (toolProgress) {
       const activity = toolActivity(item, completed);
       this.#emitTurnProgress(
@@ -5198,10 +5170,13 @@ export class TurnLifecycle {
   #observeTraceStep(
     turnId: string,
     item: ThreadItem,
-    completed: boolean,
-    toolProgress: string | null,
-    failure: string | null,
+    step: {
+      completed: boolean;
+      toolProgress: string | null;
+      failure: string | null;
+    },
   ): void {
+    const { completed, toolProgress, failure } = step;
     if (!isString(item.id)) return;
     if (isToolItem(item)) {
       if (item.type === "dynamicToolCall" && openBotTool(item) === "wait_for_command") return;

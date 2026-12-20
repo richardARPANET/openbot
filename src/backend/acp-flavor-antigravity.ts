@@ -41,10 +41,14 @@ const GEMINI_VERIFICATION_REQUIRED = new RegExp(
 );
 const GEMINI_WARNING_ANSWER = /^\n\u26A0 /u;
 const GEMINI_RETRY_NOTICE = /^\n?⚠ API error \(attempt (\d+)\): /u;
-const GEMINI_FAILURE_ANSWER = new RegExp(
-  `${GEMINI_EXECUTION_ERROR_ANSWER.source}|${GEMINI_CONNECTION_LOST_ANSWER.source}|${GEMINI_VERIFICATION_ANSWER.source}|${GEMINI_WARNING_ANSWER.source}|${GEMINI_VERIFICATION_PROMPT_ANSWER.source}`,
-  "u",
-);
+const geminiFailurePatterns = [
+  GEMINI_EXECUTION_ERROR_ANSWER,
+  GEMINI_CONNECTION_LOST_ANSWER,
+  GEMINI_VERIFICATION_ANSWER,
+  GEMINI_WARNING_ANSWER,
+  GEMINI_VERIFICATION_PROMPT_ANSWER,
+];
+const GEMINI_FAILURE_ANSWER = new RegExp(geminiFailurePatterns.map(({ source }) => source).join("|"), "u");
 
 function geminiAccountLink(text: string): string | null {
   return GEMINI_ACCOUNT_LINK.exec(text)?.[0].replace(/[.,;:]+$/u, "") ?? null;

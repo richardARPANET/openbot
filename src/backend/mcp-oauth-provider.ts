@@ -1348,15 +1348,10 @@ class McpOAuthClientProvider implements OAuthClientProvider {
           return yield* mcpFailure(new Error(sourceText("error.backend.mcpSignInNotWebPage")));
         const { app, neededScope, tokens } = this.#record();
         const serverPromptUrl = withServerPrompt(authorizationUrl);
-        const url = withGoogleOfflineAccess(
-          withNeededScope(
-            app?.scope
-              ? withAppScope(serverPromptUrl, app)
-              : withOfflineAccess(serverPromptUrl, this.#discoveryState?.authorizationServerMetadata),
-            neededScope,
-            tokens?.scope,
-          ),
-        );
+        const scoped = app?.scope
+          ? withAppScope(serverPromptUrl, app)
+          : withOfflineAccess(serverPromptUrl, this.#discoveryState?.authorizationServerMetadata);
+        const url = withGoogleOfflineAccess(withNeededScope(scoped, neededScope, tokens?.scope));
         const clientId = url.searchParams.get("client_id");
         const google = this.#options.googleSignIn;
         if (google && clientId === google.clientId) {
@@ -1816,12 +1811,14 @@ function scopeWithOfflineAccess(
 }
 
 function withGoogleOfflineAccess(authorizationUrl: URL): URL {
-  if (authorizationUrl.origin !== "https://accounts.google.com" || authorizationUrl.searchParams.has("access_type"))
-    return authorizationUrl;
-  const url = new URL(authorizationUrl);
-  url.searchParams.set("access_type", "offline");
-  if (!url.searchParams.has("prompt")) url.searchParams.set("prompt", "consent");
-  return url;
+  const { origin, searchParams } = authorizationUrl;
+  if (origin === "https://accounts.google.com" && !searchParams.has("access_type")) {
+    const google = new URL(authorizationUrl.href);
+    google.searchParams.append("access_type", "offline");
+    if (!searchParams.has("prompt")) google.searchParams.append("prompt", "consent");
+    return google;
+  }
+  return authorizationUrl;
 }
 
 function isAuthorizationUrlSafe(url: URL): boolean {

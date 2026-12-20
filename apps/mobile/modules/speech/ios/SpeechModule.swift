@@ -1394,17 +1394,17 @@ public class SpeechModule: Module {
             self.recognitionQueue.async { self.recognizer = nil }
           }
         },
-        center.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { _ in
-          rememberKeyboardLanguage()
-        },
-        center.addObserver(forName: UITextInputMode.currentInputModeDidChangeNotification, object: nil, queue: .main) { _ in
-          rememberKeyboardLanguage()
-        },
       ]
+      let keyboardEvents = [UIResponder.keyboardDidShowNotification, UITextInputMode.currentInputModeDidChangeNotification]
+      for event in keyboardEvents {
+        observers.append(center.addObserver(forName: event, object: nil, queue: .main) { _ in
+          rememberKeyboardLanguage()
+        })
+      }
     }
 
     AsyncFunction("keyboardLanguage") { () -> String? in
-      rememberKeyboardLanguage() ?? UserDefaults.standard.string(forKey: keyboardLanguageKey)
+      rememberKeyboardLanguage() ?? UserDefaults.standard.string(forKey: KeyboardLanguage.storageKey)
     }.runOnQueue(.main)
 
     /// Loads Parakeet from a downloaded model directory. A second call with the same directory keeps
@@ -1687,34 +1687,25 @@ public class SpeechModule: Module {
   }
 }
 
-private let keyboardLanguageKey = "run.openbot.speech.keyboard-language"
-
-@discardableResult
-private func rememberKeyboardLanguage() -> String? {
-  guard let language = FirstResponder.current()?.textInputMode?.primaryLanguage,
-        language != "emoji", language != "dictation" else { return nil }
-  UserDefaults.standard.set(language, forKey: keyboardLanguageKey)
-  return language
-}
-
-private final class FirstResponder: NSObject {
-  private static weak var found: UIResponder?
-
-  static func current() -> UIResponder? {
-    found = nil
-    UIApplication.shared.sendAction(#selector(UIResponder.openBotCaptureFirstResponder), to: nil, from: nil, for: nil)
-    return found
-  }
-
-  fileprivate static func capture(_ responder: UIResponder) {
-    found = responder
-  }
+private final class KeyboardLanguage: NSObject {
+  static let storageKey = "run.openbot.speech.keyboard-language"
+  var value: String?
 }
 
 extension UIResponder {
-  @objc fileprivate func openBotCaptureFirstResponder() {
-    FirstResponder.capture(self)
+  @objc fileprivate func openBotReadInputLanguage(_ sender: Any) {
+    guard let request = sender as? KeyboardLanguage else { return }
+    request.value = textInputMode?.primaryLanguage
   }
+}
+
+@discardableResult
+private func rememberKeyboardLanguage() -> String? {
+  let request = KeyboardLanguage()
+  UIApplication.shared.sendAction(#selector(UIResponder.openBotReadInputLanguage(_:)), to: nil, from: request, for: nil)
+  guard let language = request.value, language != "emoji", language != "dictation" else { return nil }
+  UserDefaults.standard.set(language, forKey: KeyboardLanguage.storageKey)
+  return language
 }
 
 /// iOS silences haptics while an audio session records, so the detents of a hold on the mic and the

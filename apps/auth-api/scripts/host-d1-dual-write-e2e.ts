@@ -184,6 +184,16 @@ const worker = createWorkerHandler(async (request, bindings) => {
   if (!bindings.DB) return new Response(null, { status: 500 });
   const dbBindings = { ...bindings, DB: bindings.DB };
   const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/__test/upgrade") {
+    requestAttempts += 1;
+    try {
+      await hostD1Rows(dbBindings).prepare("UPDATE remote_hosts SET name = name WHERE host_id = 'host-1'").run();
+      return new Response(null, { status: 204 });
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("host_d1_moved")) throw error;
+      return new Response(null, { status: 503 });
+    }
+  }
   if (request.method === "POST" && url.pathname === "/__test/rename-host") {
     requestAttempts += 1;
     const payload = Schema.decodeUnknownSync(RenamePayload)(await request.json());
@@ -292,11 +302,26 @@ check(
   },
 );
 
-host.prepare("UPDATE host_d1_state SET truth = 'main' WHERE id = 1").run();
-forgetHostD1Truth(hostD1);
-const stalePrimed = await resolveHostD1Truth(workerBindings());
-host.prepare("UPDATE host_d1_state SET truth = 'host' WHERE id = 1").run();
+async function primeStaleMain() {
+  host.prepare("UPDATE host_d1_state SET truth = 'main' WHERE id = 1").run();
+  forgetHostD1Truth(hostD1);
+  const truth = await resolveHostD1Truth(workerBindings());
+  host.prepare("UPDATE host_d1_state SET truth = 'host' WHERE id = 1").run();
+  return truth;
+}
 
+await primeStaleMain();
+requestAttempts = 0;
+const upgrade = await worker.fetch(
+  new Request("https://api.openbot.run/__test/upgrade", { headers: { Upgrade: "WebSocket" } }),
+  workerBindings(),
+);
+check("A database move cannot replay a WebSocket upgrade.", upgrade.status === 503 && requestAttempts === 1, {
+  status: upgrade.status,
+  requestAttempts,
+});
+
+const stalePrimed = await primeStaleMain();
 requestAttempts = 0;
 const cutoverRetryResponse = await worker.fetch(
   new Request("https://api.openbot.run/__test/rename-host", {
@@ -673,6 +698,190 @@ check(
     hostName: scalar(host, "SELECT name FROM remote_hosts WHERE host_id = 'host-1'"),
   },
 );
+
+let orphanedCalls = 0;
+const hangFirst = (base: D1Database): D1Database => {
+  const wrap = (stmt: D1PreparedStatement): D1PreparedStatement => ({
+    bind: (...values) => wrap(stmt.bind(...values)),
+    first: <T>(column?: string) => {
+      orphanedCalls += 1;
+      if (orphanedCalls === 1) return new Promise<T | null>(() => undefined);
+      return column === undefined ? stmt.first<T>() : stmt.first<T>(column);
+    },
+    run: <T>() => stmt.run<T>(),
+    all: <T>() => stmt.all<T>(),
+    raw: stmt.raw.bind(stmt),
+  });
+  return {
+    prepare: (query) => wrap(base.prepare(query)),
+    batch: <T>(statements: D1PreparedStatement[]) => base.batch<T>(statements),
+    exec: (query) => base.exec(query),
+    dump: () => base.dump(),
+    withSession: (constraint) => base.withSession(constraint),
+  };
+};
+const orphanedFirstHost = hangFirst(hostD1);
+void resolveHostD1Truth({ DB: mainD1, HOST_DB: orphanedFirstHost, HOST_D1_MODE: "read" });
+const secondCallerResult = await Promise.race([
+  resolveHostD1Truth({ DB: mainD1, HOST_DB: orphanedFirstHost, HOST_D1_MODE: "read" }),
+  new Promise<"timed_out">((resolve) => setTimeout(() => resolve("timed_out"), 200)),
+]);
+check(
+  "resolveHostD1Truth does not share an in-flight Promise across requests when an earlier caller never settles",
+  orphanedCalls === 2 && secondCallerResult === "main",
+  { orphanedCalls, secondCallerResult },
+);
+
+const doOneLog = { stateReads: 0, hostWrites: 0 };
+const doTwoLog = { stateReads: 0, hostWrites: 0 };
+const doOneHost = countingD1(hostD1, doOneLog);
+const doTwoHost = countingD1(hostD1, doTwoLog);
+const versionMeta = { id: "worker-version-shared-test", tag: "", timestamp: "" };
+const doOneTruth = await resolveHostD1Truth({
+  DB: mainD1,
+  HOST_DB: doOneHost,
+  HOST_D1_MODE: "read",
+  CF_VERSION_METADATA: versionMeta,
+});
+const doTwoTruth = await resolveHostD1Truth({
+  DB: mainD1,
+  HOST_DB: doTwoHost,
+  HOST_D1_MODE: "read",
+  CF_VERSION_METADATA: versionMeta,
+});
+const doTwoReadsBeforeForget = doTwoLog.stateReads;
+host.prepare("UPDATE host_d1_state SET truth = 'host', closed = 0, reverse = 1 WHERE id = 1").run();
+forgetHostD1Truth(doOneHost);
+const doTwoTruthAfterForget = await resolveHostD1Truth({
+  DB: mainD1,
+  HOST_DB: doTwoHost,
+  HOST_D1_MODE: "read",
+  CF_VERSION_METADATA: versionMeta,
+});
+const doTwoWriteHandle = hostD1WriteTruth({
+  HOST_DB: doTwoHost,
+  HOST_D1_MODE: "read",
+  CF_VERSION_METADATA: versionMeta,
+});
+host.prepare("UPDATE host_d1_state SET truth = 'main', closed = 0, reverse = 0 WHERE id = 1").run();
+forgetHostD1Truth(doOneHost);
+check(
+  "CF_VERSION_METADATA shares cached host_d1_state truth across distinct DO HOST_DB handles, keeps each caller's own handle, and invalidates together on forget",
+  doOneTruth === "main" &&
+    doTwoTruth === "main" &&
+    doOneLog.stateReads === 1 &&
+    doTwoReadsBeforeForget === 0 &&
+    doTwoTruthAfterForget === "host" &&
+    doTwoLog.stateReads === 1 &&
+    doTwoWriteHandle !== null &&
+    d1Source(doTwoWriteHandle) === doTwoHost,
+  {
+    doOneTruth,
+    doTwoTruth,
+    doOneReads: doOneLog.stateReads,
+    doTwoReadsBeforeForget,
+    doTwoTruthAfterForget,
+    doTwoReadsAfterForget: doTwoLog.stateReads,
+    sameDoTwoHandle: doTwoWriteHandle !== null && d1Source(doTwoWriteHandle) === doTwoHost,
+  },
+);
+
+const popEntries = new Map<string, string>();
+const popDeletes: string[] = [];
+const cacheKeyOf = (request: RequestInfo | URL): string =>
+  typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+const mockCache = {
+  async match(request: RequestInfo | URL) {
+    const raw = popEntries.get(cacheKeyOf(request));
+    return raw === undefined ? undefined : new Response(raw, { headers: { "Content-Type": "application/json" } });
+  },
+  async put(request: RequestInfo | URL, response: Response) {
+    popEntries.set(cacheKeyOf(request), await response.clone().text());
+  },
+  async delete(request: RequestInfo | URL) {
+    const url = cacheKeyOf(request);
+    popDeletes.push(url);
+    return popEntries.delete(url);
+  },
+};
+const originalCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
+Object.defineProperty(globalThis, "caches", {
+  configurable: true,
+  writable: true,
+  value: { open: async () => mockCache },
+});
+try {
+  const popVer = { id: "worker-version-pop-test", tag: "", timestamp: "" };
+  const iso1Log = { stateReads: 0, hostWrites: 0 };
+  const iso2Log = { stateReads: 0, hostWrites: 0 };
+  const iso3Log = { stateReads: 0, hostWrites: 0 };
+  const iso1Host = countingD1(hostD1, iso1Log);
+  const iso2Host = countingD1(hostD1, iso2Log);
+  const iso3Host = countingD1(hostD1, iso3Log);
+  const pop1 = await resolveHostD1Truth({
+    DB: mainD1,
+    HOST_DB: iso1Host,
+    HOST_D1_MODE: "read",
+    CF_VERSION_METADATA: popVer,
+  });
+  forgetHostD1Truth(iso1Host);
+  const pop2 = await resolveHostD1Truth({
+    DB: mainD1,
+    HOST_DB: iso2Host,
+    HOST_D1_MODE: "read",
+    CF_VERSION_METADATA: popVer,
+  });
+  const iso2ReadsAfterPopHit = iso2Log.stateReads;
+  host.prepare("UPDATE host_d1_state SET truth = 'host', closed = 0, reverse = 1 WHERE id = 1").run();
+  let popRetryAttempts = 0;
+  const popMovedResult = await withHostD1Truth(
+    { DB: mainD1, HOST_DB: iso2Host, HOST_D1_MODE: "read", CF_VERSION_METADATA: popVer },
+    async (attempt) => {
+      popRetryAttempts = attempt;
+      if (attempt === 1) throw new Error("D1_ERROR: host_d1_moved");
+      return hostD1WriteTruth({ HOST_DB: iso2Host, HOST_D1_MODE: "read", CF_VERSION_METADATA: popVer })
+        ? "host"
+        : "main";
+    },
+  );
+  forgetHostD1Truth(iso2Host);
+  const pop3 = await resolveHostD1Truth({
+    DB: mainD1,
+    HOST_DB: iso3Host,
+    HOST_D1_MODE: "read",
+    CF_VERSION_METADATA: popVer,
+  });
+  host.prepare("UPDATE host_d1_state SET truth = 'main', closed = 0, reverse = 0 WHERE id = 1").run();
+  forgetHostD1Truth(iso3Host);
+  check(
+    "PoP Cache API shares host_d1_state across cold isolates and invalidates + refreshes on host_d1_moved",
+    pop1 === "main" &&
+      pop2 === "main" &&
+      iso1Log.stateReads === 1 &&
+      iso2ReadsAfterPopHit === 0 &&
+      iso2Log.stateReads === 1 &&
+      popRetryAttempts === 2 &&
+      popMovedResult === "host" &&
+      pop3 === "host" &&
+      iso3Log.stateReads === 0 &&
+      popDeletes.length >= 1,
+    {
+      pop1,
+      pop2,
+      pop3,
+      iso1Reads: iso1Log.stateReads,
+      iso2ReadsAfterPopHit,
+      iso2ReadsAfterRetry: iso2Log.stateReads,
+      iso3Reads: iso3Log.stateReads,
+      popRetryAttempts,
+      popMovedResult,
+      popDeletes: popDeletes.length,
+    },
+  );
+} finally {
+  if (originalCaches) Object.defineProperty(globalThis, "caches", originalCaches);
+  else Object.defineProperty(globalThis, "caches", { configurable: true, writable: true, value: undefined });
+}
 
 await mkdir(OUT, { recursive: true });
 await writeFile(join(OUT, "report.json"), `${JSON.stringify({ checks }, null, 2)}\n`);

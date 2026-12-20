@@ -17,7 +17,7 @@ import {
 } from "@openbot/ui/features/settings/keyboard-shortcuts";
 import { createHotkeys } from "@tanstack/solid-hotkeys";
 import { createSignal } from "solid-js";
-import { currentDevicePlatform } from "./send-shortcut-preference";
+import { createShortcutPreference, currentDevicePlatform } from "./send-shortcut-preference";
 
 const KEYBOARD_SHORTCUTS_STORAGE_KEY = "openbot:keyboard-shortcuts";
 
@@ -45,42 +45,12 @@ export const globalShortcutSwitches = {
   readSelection: globalShortcutSwitch("openbot:read-selection-shortcut", false),
 };
 
-let unsavedOverrides: ShortcutOverrides | undefined;
-
-function readOverrides(): ShortcutOverrides {
-  if (unsavedOverrides !== undefined) return unsavedOverrides;
-  try {
-    return parseShortcutOverrides(window.localStorage.getItem(KEYBOARD_SHORTCUTS_STORAGE_KEY));
-  } catch {
-    return {};
-  }
-}
-
-function writeOverrides(overrides: ShortcutOverrides): void {
-  try {
-    if (Object.keys(overrides).length === 0) window.localStorage.removeItem(KEYBOARD_SHORTCUTS_STORAGE_KEY);
-    else window.localStorage.setItem(KEYBOARD_SHORTCUTS_STORAGE_KEY, serializeShortcutOverrides(overrides));
-    unsavedOverrides = undefined;
-  } catch {
-    unsavedOverrides = overrides;
-  }
-}
-
-const [overrides, setOverridesSignal] = createSignal<ShortcutOverrides>(
-  typeof window === "undefined" ? {} : readOverrides(),
+const { mode: overrides, modify: changeOverrides } = createShortcutPreference(
+  KEYBOARD_SHORTCUTS_STORAGE_KEY,
+  parseShortcutOverrides,
+  (value) => (Object.keys(value).length ? serializeShortcutOverrides(value) : null),
+  import.meta.hot,
 );
-
-function readStorageIntoSignal(event: StorageEvent): void {
-  if (event.key !== null && event.key !== KEYBOARD_SHORTCUTS_STORAGE_KEY) return;
-  setOverridesSignal(readOverrides());
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", readStorageIntoSignal);
-  import.meta.hot?.dispose(() => {
-    window.removeEventListener("storage", readStorageIntoSignal);
-  });
-}
 
 export function shortcutEnvironment(): ShortcutEnvironment {
   return {
@@ -95,21 +65,18 @@ export function useShortcutOverrides(): () => ShortcutOverrides {
 }
 
 export function setShortcut(command: ShortcutCommand, key: ShortcutChord | null): void {
-  setOverridesSignal((previous) => {
-    const next = withShortcut(previous, command, key);
-    writeOverrides(next);
-    return next;
-  });
+  changeOverrides((current) => withShortcut(current, command, key));
 }
 
 export function resetShortcuts(keep: GlobalShortcutCommand[]): void {
-  const next: ShortcutOverrides = {};
-  for (const command of keep) {
-    const key = overrides()[command];
-    if (key) next[command] = key;
-  }
-  writeOverrides(next);
-  setOverridesSignal(next);
+  changeOverrides((current) => {
+    const retained: ShortcutOverrides = {};
+    for (const command of keep) {
+      const shortcut = current[command];
+      if (shortcut) retained[command] = shortcut;
+    }
+    return retained;
+  });
 }
 
 function currentShortcut(command: ShortcutCommand): ShortcutChord {

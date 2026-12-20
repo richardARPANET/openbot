@@ -24,7 +24,7 @@ import {
 import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
 import { API_KEY_NAME_PATTERN, CONNECTOR_IDS, VAULT_API_KEY_LIMIT, VAULT_NOTES_LIMIT } from "@openbot/contracts/ipc";
 import { OUTLOOK_CALENDAR_SLUG, OUTLOOK_MAIL_SLUG } from "@openbot/contracts/outlook-mcp";
-import { isUiBlockId, UI_BLOCK_LIMITS } from "@openbot/contracts/ui-blocks";
+import { isUiBlockId, UI_ACTION_STYLES, UI_BLOCK_LIMITS } from "@openbot/contracts/ui-blocks";
 import { z } from "zod";
 import pluginCatalog from "../../resources/plugin-catalog/catalog.json";
 import { advertisedJsonSchema } from "./agent/advertised-json-schema";
@@ -186,16 +186,21 @@ export const htmlPreviewToolSchema = z.object({
   appearance: z.enum(["dark", "light"]).optional().describe("The app theme to draw with. The default is dark."),
 });
 
+const uiIdentifier = /^[A-Za-z0-9.:-][A-Za-z0-9_.:-]{0,63}$/;
 const uiBlockIdSchema = z
   .string()
-  .regex(/^[A-Za-z0-9.:-][A-Za-z0-9_.:-]{0,63}$/)
+  .regex(uiIdentifier)
   .refine(isUiBlockId, "Use another id: botId, recipientBotId, recipientBotIds and senderBotId are reserved.");
-const uiTextSchema = (max: number) => z.string().min(1).max(max);
+function uiTextSchema(limit: number) {
+  return z.string().nonempty().max(limit);
+}
+
 const uiLabelSchema = uiTextSchema(UI_BLOCK_LIMITS.label);
+const actionStyle = z.enum(UI_ACTION_STYLES).optional().describe("The default is secondary.");
 const uiActionSchema = z.strictObject({
   id: uiBlockIdSchema,
   label: uiLabelSchema,
-  style: z.enum(["primary", "secondary", "ghost", "danger"]).optional().describe("The default is secondary."),
+  style: actionStyle,
   confirm: z
     .boolean()
     .optional()
@@ -203,7 +208,7 @@ const uiActionSchema = z.strictObject({
       "The desktop and web apps ask the user again before they send this action. An app that shows only the plain question does not.",
     ),
 });
-const uiStringOptionsSchema = (max: number) => z.array(uiLabelSchema).min(1).max(max);
+const uiChoices = z.array(uiLabelSchema).min(1).max(UI_BLOCK_LIMITS.selectOptions);
 
 export const routineReportFailureToolSchema = z.object({
   reason: z
@@ -236,29 +241,30 @@ export const acknowledgeRequestToolSchema = z.object({
     .describe("A smaller option that the user may prefer, such as Only find the cause."),
 });
 
+const confirmationLine = z.strictObject({
+  label: uiLabelSchema,
+  value: z.string().max(UI_BLOCK_LIMITS.text),
+});
+const confirmationMenu = z.strictObject({
+  label: uiLabelSchema,
+  select: uiBlockIdSchema.describe("Key for the selected text in values. Do not use action."),
+  options: uiChoices.describe("Put the default option first."),
+});
+const confirmationField = z.union([confirmationLine, confirmationMenu]);
+const holdDuration = z.number().int().min(UI_BLOCK_LIMITS.holdMinMs).max(UI_BLOCK_LIMITS.holdMaxMs);
+const confirmationSchema = z.strictObject({
+  type: z.literal("confirm"),
+  title: uiTextSchema(UI_BLOCK_LIMITS.title),
+  danger: z.boolean().optional().describe("Show a warning and require the user to hold the primary button."),
+  confirmHold: holdDuration.optional(),
+  fields: z.array(confirmationField).max(UI_BLOCK_LIMITS.confirmFields).optional(),
+  preview: uiTextSchema(UI_BLOCK_LIMITS.preview).optional().describe("Markdown to review before confirmation."),
+  actions: z.array(uiActionSchema).min(1).max(UI_BLOCK_LIMITS.actions),
+});
+
 export const askUiToolSchema = z.object({
-  blockId: uiBlockIdSchema.optional().describe("Your id for this block. OpenBot makes one when you omit it."),
-  block: z.strictObject({
-    type: z.literal("confirm"),
-    title: uiTextSchema(UI_BLOCK_LIMITS.title),
-    danger: z.boolean().optional().describe("Draw the block as dangerous; its primary button is held to press."),
-    confirmHold: z.number().int().min(UI_BLOCK_LIMITS.holdMinMs).max(UI_BLOCK_LIMITS.holdMaxMs).optional(),
-    fields: z
-      .array(
-        z.union([
-          z.strictObject({ label: uiLabelSchema, value: z.string().max(UI_BLOCK_LIMITS.text) }),
-          z.strictObject({
-            label: uiLabelSchema,
-            select: uiBlockIdSchema.describe("The key of the chosen option in values. Not action."),
-            options: uiStringOptionsSchema(UI_BLOCK_LIMITS.selectOptions).describe("The first one is the default."),
-          }),
-        ]),
-      )
-      .max(UI_BLOCK_LIMITS.confirmFields)
-      .optional(),
-    preview: uiTextSchema(UI_BLOCK_LIMITS.preview).optional().describe("Markdown, such as the body of a letter."),
-    actions: z.array(uiActionSchema).min(1).max(UI_BLOCK_LIMITS.actions),
-  }),
+  blockId: uiBlockIdSchema.optional().describe("OpenBot sets the block ID if you omit it."),
+  block: confirmationSchema,
 });
 
 const apiKeyNameSchema = z

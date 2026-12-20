@@ -149,13 +149,9 @@ const Settings = createSimpleContext({
       },
       { equals: samePlainValue },
     );
-    const sendShortcutMode = useSendShortcutMode();
-    createEffect(
-      () => sendShortcutMode(),
-      (mode) => {
-        setGeneralSettings((current) => (current.sendShortcut === mode ? current : { ...current, sendShortcut: mode }));
-      },
-    );
+    createEffect(useSendShortcutMode(), (sendShortcut) => {
+      setGeneralSettings((settings) => ({ ...settings, sendShortcut }));
+    });
     const showAgentSteps = useShowAgentSteps();
     createEffect(
       () => showAgentSteps(),
@@ -189,7 +185,7 @@ const Settings = createSimpleContext({
     let busyMessageModeChanged = false;
     let agentDefaultsChanged = false;
     let agentMemoryLimitChanged = false;
-    let keepRemoteSessionsChanged = false;
+    let acceptInitialSessionPreference = true;
     let externalLinkTargetChanged = false;
     let launchAtLoginChanged = false;
     let keepRunningInBackgroundChanged = false;
@@ -234,6 +230,10 @@ const Settings = createSimpleContext({
 
     let dynamicIslandSaveCount = 0;
 
+    function setGeneralField<Key extends keyof GeneralSettingsValue>(key: Key, value: GeneralSettingsValue[Key]) {
+      setGeneralSettings((current) => ({ ...current, [key]: value }));
+    }
+
     function updateGeneralSettings(value: GeneralSettingsValue, options: { analyticsChosen?: boolean } = {}): void {
       const previous = generalSettings();
       function persistField<Key extends keyof GeneralSettingsValue, Response>(
@@ -242,9 +242,9 @@ const Settings = createSimpleContext({
         read: (response: Response) => GeneralSettingsValue[Key],
       ): void {
         void request
-          .then((response) => setGeneralSettings((current) => ({ ...current, [key]: read(response) })))
+          .then((response) => setGeneralField(key, read(response)))
           .catch((error: unknown) => {
-            setGeneralSettings((current) => ({ ...current, [key]: previous[key] }));
+            setGeneralField(key, previous[key]);
             showSaveFailure(error);
           });
       }
@@ -254,9 +254,8 @@ const Settings = createSimpleContext({
         setTaskSound(value.taskSound);
         playSoundChoice(value.taskSound);
       }
-      if (previous.sendShortcut !== value.sendShortcut) {
-        setSendShortcutMode(value.sendShortcut);
-      }
+      const { sendShortcut, keepRemoteSessions } = value;
+      if (sendShortcut !== previous.sendShortcut) setSendShortcutMode(sendShortcut);
       if (previous.showAgentSteps !== value.showAgentSteps) {
         setShowAgentSteps(value.showAgentSteps);
       }
@@ -402,13 +401,10 @@ const Settings = createSimpleContext({
           (preference) => preference.target,
         );
       }
-      if (previous.keepRemoteSessions !== value.keepRemoteSessions) {
-        keepRemoteSessionsChanged = true;
-        persistField(
-          "keepRemoteSessions",
-          settingsPort().setRemoteSessionReusePreference({ keepBetweenRuns: value.keepRemoteSessions }),
-          (preference) => preference.keepBetweenRuns,
-        );
+      if (keepRemoteSessions !== previous.keepRemoteSessions) {
+        acceptInitialSessionPreference = false;
+        const saved = settingsPort().setRemoteSessionReusePreference({ keepBetweenRuns: keepRemoteSessions });
+        persistField("keepRemoteSessions", saved, ({ keepBetweenRuns }) => keepBetweenRuns);
       }
       if (
         previous.macBookNotch !== value.macBookNotch ||
@@ -685,8 +681,8 @@ const Settings = createSimpleContext({
         settingsPort()
           .getRemoteSessionReusePreference()
           .then((preference) => {
-            if (keepRemoteSessionsChanged) return;
-            setGeneralSettings((current) => ({ ...current, keepRemoteSessions: preference.keepBetweenRuns }));
+            if (!acceptInitialSessionPreference) return;
+            setGeneralField("keepRemoteSessions", preference.keepBetweenRuns);
           }),
         settingsPort()
           .notifications.getPreference()

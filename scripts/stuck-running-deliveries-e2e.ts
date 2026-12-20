@@ -807,9 +807,9 @@ try {
     return null;
   });
 
-  await runCase("h: a running turn row that no thread names is closed at restart", async (details) => {
+  await runCase("h: restart interrupts orphaned agent, task and channel turns", async (details) => {
     const agent = second.store.list()[0];
-    if (!agent?.threadId) return "No agent thread survived the restart.";
+    if (!agent?.threadId) return "The first agent has no thread after the restart.";
     const taskThreadId = new AgentThreadStore(second.database).create({
       agentId: agent.id,
       origin: "user",
@@ -836,28 +836,32 @@ try {
       task: { threadId: taskThreadId, turnId: "stale-task-turn-of-a-dead-run" },
       channel: { threadId: channelThreadId, turnId: "stale-channel-turn-of-a-dead-run" },
     };
-    const insert = second.database.connection.prepare(
-      `INSERT INTO projection_turns
-         (turn_id, thread_id, provider_session_id, status, started_at, completed_at, last_event_sequence)
-       VALUES (?, ?, NULL, 'running', ?, NULL, 0)`,
+    const started = Date.now();
+    const addTurn = second.database.connection.prepare(
+      "INSERT INTO projection_turns (thread_id, turn_id, started_at, status, last_event_sequence, provider_session_id, completed_at) VALUES (?, ?, ?, 'running', 0, NULL, NULL)",
     );
-    for (const stale of Object.values(staleTurns)) insert.run(stale.turnId, stale.threadId, new Date().toISOString());
+    for (const { threadId, turnId } of Object.values(staleTurns)) {
+      addTurn.run(threadId, turnId, new Date(started).toISOString());
+      const inserted = turnRow(second.database, turnId);
+      if (inserted?.status !== "running" || inserted.completedAt)
+        return "The fixture must start with an incomplete turn.";
+    }
     await shutdown(second);
     current = null;
-    const third = await start();
-    current = third;
-    const thirdError = await initialize(third);
-    details.initializeError = thirdError;
-    const rows = Object.fromEntries(
-      Object.entries(staleTurns).map(([kind, stale]) => [kind, turnRow(third.database, stale.turnId)]),
-    );
-    details.turnRows = rows;
-    if (thirdError) return "The restart failed.";
-    for (const [kind, row] of Object.entries(rows)) {
-      if (!row) return `The stale ${kind} turn row is gone.`;
-      if (row.status !== "interrupted" || !row.completedAt)
-        return `The stale ${kind} turn row stays running after the restart.`;
+    const rebooted = await start();
+    current = rebooted;
+    const failure = await initialize(rebooted);
+    details.initializeError = failure;
+    if (failure) return "The host could not open the database.";
+    const observations: Record<string, ReturnType<typeof turnRow>> = {};
+    for (const [name, { turnId }] of Object.entries(staleTurns)) {
+      observations[name] = turnRow(rebooted.database, turnId);
     }
+    details.turnRows = observations;
+    const invalid = Object.entries(observations)
+      .filter(([, row]) => row?.status !== "interrupted" || !row.completedAt)
+      .map(([name]) => name);
+    if (invalid.length) return `The following turns have no interruption record: ${invalid.join(", ")}`;
     return null;
   });
 

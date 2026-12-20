@@ -50,6 +50,7 @@ import type {
 import { formatChatTimestamp } from "@openbot/ui/features/conversation/chat-timestamp";
 import type { TaskListItem } from "@openbot/ui/features/conversation/TaskList";
 import { currentText } from "@openbot/ui/text";
+import { messagePromptRequestKey, promptRequestKey } from "./features/conversation/conversation-keys";
 import { isRoutineEventItem } from "./features/conversation/conversation-read-state";
 
 function feedbackSentTitle(text: string): string {
@@ -85,6 +86,14 @@ export async function collectThreadMessageMatches(
     cursor = result.nextCursor;
   }
   return matches;
+}
+
+export function findPromptMessage(
+  messages: readonly (ConversationMessage | AgentMessage)[] | undefined,
+  prompt: { turnId: string; requestId: string | number },
+) {
+  const key = promptRequestKey(prompt.turnId, prompt.requestId);
+  return messages?.findLast((item) => messagePromptRequestKey(item) === key);
 }
 
 export function toAgentMessage(message: ConversationMessage, ownerAgentId?: string): AgentMessage {
@@ -143,7 +152,7 @@ export function toAgentMessage(message: ConversationMessage, ownerAgentId?: stri
     ...(message.imageGeneration === undefined ? {} : { imageGeneration: message.imageGeneration }),
     ...(message.videoGeneration === undefined ? {} : { videoGeneration: message.videoGeneration }),
     ...(message.questionPrompt === undefined ? {} : { questionPrompt: message.questionPrompt }),
-    ...(message.uiBlock ? { uiBlock: message.uiBlock } : {}),
+    ...(message.uiBlock === undefined ? {} : { uiBlock: message.uiBlock }),
     ...(message.nearPayment ? { nearPayment: message.nearPayment } : {}),
     ...(message.exchange === undefined ? {} : { exchange: message.exchange }),
     ...(message.reaction === undefined ? {} : { reaction: message.reaction }),
@@ -269,7 +278,7 @@ export function agentProfilesEqual(left: AgentProfile, right: AgentProfile): boo
     (left.additionalFolders ?? []).join("\n") === (right.additionalFolders ?? []).join("\n") &&
     (left.excludedFolders ?? []).join("\n") === (right.excludedFolders ?? []).join("\n") &&
     JSON.stringify(left.usageLimitReturn) === JSON.stringify(right.usageLimitReturn) &&
-    JSON.stringify(left.pendingRuntime) === JSON.stringify(right.pendingRuntime) &&
+    sameJson(left.pendingRuntime, right.pendingRuntime) &&
     left.access === right.access &&
     left.computerUse === right.computerUse &&
     left.allowAutomation === right.allowAutomation &&

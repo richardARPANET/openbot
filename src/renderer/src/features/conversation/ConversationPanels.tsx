@@ -91,7 +91,7 @@ import { createGeminiLiveConversation, type GeminiLivePort } from "./stores/gemi
 import { MAX_SIDE_SPLITS } from "./stores/panels-store";
 import type { VoiceConversationKind } from "./stores/voice-session-store";
 import { useVoiceTalkKey } from "./voice-talk-key";
-import { setVoiceTalkMode, useVoiceTalkMode } from "./voice-talk-mode";
+import { useVoiceControls } from "./voice-talk-mode";
 
 const loadAgentSettingsPanel = () => import("./AgentSettingsPanel");
 
@@ -185,8 +185,7 @@ function VoiceConversation(paneProps: VoicePillPresence & { kind: VoiceConversat
       return createGeminiLiveConversation({ agentId, serverId, ...(ports?.gemini ? { port: ports.gemini } : {}) });
     return startVoiceConversation(agentId);
   });
-  const talkMode = useVoiceTalkMode();
-  createEffect(talkMode, (mode) => conversation.setTalkMode(mode));
+  const controls = useVoiceControls(conversation);
   const talkKey = useVoiceTalkKey(() => props.platform);
   const transcribed = kind === "transcribed";
   const replySpeed = () => (transcribed ? speechSpeed() : undefined);
@@ -208,13 +207,8 @@ function VoiceConversation(paneProps: VoicePillPresence & { kind: VoiceConversat
           onOpenVoiceSettings={openVoiceSettings()}
           downloadProgress={conversation.downloadProgress()}
           onToggleMute={conversation.toggleMute}
-          talkMode={talkMode()}
-          onTalkModeChange={setVoiceTalkMode}
+          {...controls}
           talkKey={talkKey()}
-          talking={conversation.talking()}
-          onTalkStart={conversation.startTalking}
-          onTalkEnd={conversation.stopTalking}
-          onTalkCancel={conversation.cancelTalking}
           onInterrupt={conversation.interrupt}
           onEnd={endVoiceConversation}
           speed={replySpeed()}

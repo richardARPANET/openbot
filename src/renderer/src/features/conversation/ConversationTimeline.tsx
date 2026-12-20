@@ -8,7 +8,6 @@ import {
 } from "@openbot/contracts/ipc";
 import { speechTextFromMarkdown } from "@openbot/contracts/speech-text";
 import { FEEDBACK_WITHDRAW_CAPABILITY } from "@openbot/contracts/team-protocol/feedback-withdraw-v1";
-import type { ConversationUiBlock } from "@openbot/contracts/ui-blocks";
 import { feedbackApproval } from "@openbot/team-client/feedback-approval";
 import { Button } from "@openbot/ui";
 import type { AgentMessage, ChatActionMarkerModel, MessageKind } from "@openbot/ui/data";
@@ -118,11 +117,6 @@ import { useTurnTrace } from "./turn-trace";
 
 function markerOnlyMessage(message: AgentMessage): boolean {
   return Boolean(message.actionMarker);
-}
-
-function frozenUiBlock(message: AgentMessage | undefined): ConversationUiBlock | undefined {
-  const block = message?.uiBlock;
-  return block && block.state.status !== "pending" ? block : undefined;
 }
 
 function linkedFileName(path: string): string {
@@ -261,6 +255,46 @@ export function ConversationTimeline() {
     messagePins,
   } = useConversationViewScope();
   const ChannelMessageStatus = channel?.MessageStatus;
+  function promptHistory(
+    message: () => AgentMessage | undefined,
+    question: NonNullable<AgentMessage["questionPrompt"]>,
+  ) {
+    const complete = () => {
+      const block = message()?.uiBlock;
+      return block?.state.status === "pending" ? undefined : block;
+    };
+    const open = (url: string) => void openExternalMessageUrl(url);
+    return (
+      <Show when={complete() || question.resolution}>
+        <article class="question-prompt-history-entry" data-chat-search-message={message()?.id}>
+          <Show
+            when={complete()}
+            fallback={
+              <Show when={question.resolution} keyed>
+                {(value) => (
+                  <QuestionPromptBubble
+                    onOpenLink={open}
+                    resolution={value}
+                    questions={question.questions}
+                    onSubmit={async () => false}
+                  />
+                )}
+              </Show>
+            }
+          >
+            {(saved) => (
+              <UiBlockPrompt
+                onOpenLink={open}
+                agents={props.agents}
+                block={saved()}
+                onSelectAgent={props.onSelectAgent}
+              />
+            )}
+          </Show>
+        </article>
+      </Show>
+    );
+  }
   const { t, format } = useText();
   const controller = useConversationController();
   const remoteChatContent = useRemoteChatContent();
@@ -943,12 +977,16 @@ export function ConversationTimeline() {
         >
           <ReplyReturnButton onBack={() => void replyJump.returnToReply()} onStay={replyJump.stayHere} />
         </Show>
-        <Show when={!props.loaded && channel?.loading?.()}>
-          <div class="conversation-history-status" role="status">
-            {t("conversation.direct.loading")}
-          </div>
-        </Show>
-        <Show when={props.loaded}>
+        <Show
+          when={props.loaded}
+          fallback={
+            <Show when={channel?.loading?.()}>
+              <div role="status" class="conversation-history-status">
+                {t("conversation.direct.loading")}
+              </div>
+            </Show>
+          }
+        >
           <Show when={props.loadingOlder || props.olderError}>
             <div class="conversation-history-status" role={props.olderError ? "alert" : "status"}>
               <Show when={props.olderError} fallback={t("chat.history.loadingOlder")}>
@@ -1905,39 +1943,7 @@ export function ConversationTimeline() {
                           </ChatMessageRow>
                         }
                       >
-                        {(questionPrompt) => (
-                          <Show
-                            when={frozenUiBlock(message())}
-                            fallback={
-                              <Show when={questionPrompt.resolution} keyed>
-                                {(resolution) => (
-                                  <article
-                                    data-chat-search-message={message()?.id}
-                                    class="question-prompt-history-entry"
-                                  >
-                                    <QuestionPromptBubble
-                                      questions={questionPrompt.questions}
-                                      resolution={resolution}
-                                      onSubmit={async () => false}
-                                      onOpenLink={(url) => void openExternalMessageUrl(url)}
-                                    />
-                                  </article>
-                                )}
-                              </Show>
-                            }
-                          >
-                            {(block) => (
-                              <article data-chat-search-message={message()?.id} class="question-prompt-history-entry">
-                                <UiBlockPrompt
-                                  block={block()}
-                                  agents={props.agents}
-                                  onSelectAgent={props.onSelectAgent}
-                                  onOpenLink={(url) => void openExternalMessageUrl(url)}
-                                />
-                              </article>
-                            )}
-                          </Show>
-                        )}
+                        {(question) => promptHistory(message, question)}
                       </Show>
                     </ChatRowBoundary>
                   </div>

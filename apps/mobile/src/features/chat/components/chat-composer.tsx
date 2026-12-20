@@ -196,6 +196,33 @@ const FOCUS_RETRY_MS = 1500;
 const FOCUS_RETRY_INTERVAL_MS = 100;
 const REPLY_KEYBOARD_WAIT_MS = 400;
 
+function useDictationSend() {
+  const [pending, setPending] = useState(false);
+  const inFlight = useRef(false);
+  const deferredExit = useRef<(() => void) | null>(null);
+  usePreventRemove(pending, ({ repeat }) => {
+    deferredExit.current ??= repeat;
+  });
+
+  async function run(submit: () => Promise<boolean>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    let submitted = false;
+    try {
+      submitted = await submit();
+    } finally {
+      const exit = deferredExit.current;
+      deferredExit.current = null;
+      inFlight.current = false;
+      setPending(false);
+      if (submitted) exit?.();
+    }
+  }
+
+  return { pending, inFlight, deferredExit, run };
+}
+
 export const ChatComposer = memo(function ChatComposer({
   sendLabel,
   action,
@@ -286,6 +313,7 @@ export const ChatComposer = memo(function ChatComposer({
   const voiceOpen = voice?.open ?? false;
   const dictating = dictation?.active ?? false;
   const dictationBusy = dictation?.busy ?? false;
+  const { pending: sendingDictation, inFlight, deferredExit, run: submitDictation } = useDictationSend();
   const dictationPresence = dictation?.presence ?? still;
   const dictationMic = Boolean(dictation?.available);
   const micSlack = dictationMic ? (CONTROL_SIZE + CONTROL_GAP) / 2 : 0;
@@ -345,8 +373,7 @@ export const ChatComposer = memo(function ChatComposer({
       stopListening();
     };
   }, [navigation]);
-  const pasteFiles = (pasted: PastedFiles) =>
-    addPastedFiles(sendingDictationRef.current ? undefined : attachments, pasted);
+  const pasteFiles = (pasted: PastedFiles) => addPastedFiles(inFlight.current ? undefined : attachments, pasted);
   const pendingCursor = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (pendingCursor.current === null) return;
@@ -630,12 +657,6 @@ export const ChatComposer = memo(function ChatComposer({
     );
   }, [suggestionsVisible, suggestionCount, query?.query]);
 
-  const [sendingDictation, setSendingDictation] = useState(false);
-  const sendingDictationRef = useRef(false);
-  const leaveAfterSend = useRef<(() => void) | null>(null);
-  usePreventRemove(sendingDictation, ({ repeat }) => {
-    leaveAfterSend.current ??= repeat;
-  });
   const busy = preparing || sendingDictation || dictation?.phase === "starting";
   const attachmentsBlocked = disabled || preparing || sendingDictation;
   const leadingBlocked = attachmentsBlocked;
@@ -684,11 +705,10 @@ export const ChatComposer = memo(function ChatComposer({
     stopping,
     voiceAvailable: voice?.available ?? false,
   });
-  const controlReady = control.pressable;
-  const sendBlocked = useRef(false);
-  sendBlocked.current = disabled || preparing;
-  const hasFiles = useRef(false);
-  hasFiles.current = files.length > 0;
+  const { pressable: controlReady } = control;
+  const fieldEnabled = !(disabled || voiceOpen || sendingDictation);
+  const draftState = useRef({ blocked: disabled || preparing, attachments: files.length });
+  draftState.current = { blocked: disabled || preparing, attachments: files.length };
 
   const editAfterDictation = useRef(false);
   useEffect(() => {
@@ -699,10 +719,10 @@ export const ChatComposer = memo(function ChatComposer({
     inputRef.current?.focus();
   }, [dictationBusy, sendingDictation, sendGate]);
   const finishDictation = useCallback(() => {
-    if (!dictation || sendingDictationRef.current) return;
+    if (inFlight.current || !dictation) return;
     editAfterDictation.current = true;
     dictation.finish();
-  }, [dictation]);
+  }, [dictation, inFlight]);
   const toggleDictation = useCallback(() => {
     if (!dictation) return;
     if (dictation.active) finishDictation();
@@ -727,49 +747,34 @@ export const ChatComposer = memo(function ChatComposer({
     return accepted;
   }
 
-  async function sendAfterDictation(current: ComposerDictation): Promise<void> {
-    if (sendingDictationRef.current) return;
-    sendingDictationRef.current = true;
+  async function commitSpeech(session: ComposerDictation): Promise<boolean> {
     editAfterDictation.current = false;
-    setSendingDictation(true);
-    let canLeave = false;
-    try {
-      const text = await current.finishDraft();
-      if (text !== null) latestTextRef.current = text;
-      const empty = !latestTextRef.current.trim() && !hasFiles.current;
-      if (text === null || sendBlocked.current || empty) {
-        canLeave = empty;
-        editAfterDictation.current = !empty || !leaveAfterSend.current;
-        return;
-      }
-      sendGate.edit();
-      canLeave = await sendAndCloseField(text);
-      if (!canLeave) sendGate.allowRetry();
-    } finally {
-      const leave = leaveAfterSend.current;
-      leaveAfterSend.current = null;
-      sendingDictationRef.current = false;
-      setSendingDictation(false);
-      if (canLeave) leave?.();
+    const draft = await session.finishDraft();
+    if (draft !== null) latestTextRef.current = draft;
+    const { blocked, attachments } = draftState.current;
+    const empty = attachments === 0 && !latestTextRef.current.trim();
+    if (empty || blocked || draft === null) {
+      editAfterDictation.current = !empty || !deferredExit.current;
+      return empty;
     }
+    sendGate.edit();
+    const sent = await sendAndCloseField(draft);
+    if (!sent) sendGate.allowRetry();
+    return sent;
   }
 
-  function requestSend(): void {
-    if (disabled || busy) return;
-    if (dictationBusy && dictation) {
-      void sendAfterDictation(dictation);
-      return;
+  function requestSend(fieldText?: string): void {
+    if (disabled || busy || inFlight.current) return;
+    if (dictation?.busy) {
+      void submitDictation(() => commitSpeech(dictation));
+    } else {
+      const draft = latestTextRef.current;
+      void sendAndCloseField(fieldText === undefined ? draft : editMentionDraft(draft, fieldText));
     }
-    void sendAndCloseField(latestTextRef.current);
   }
 
   function submitKey(text: string): void {
-    if (control.mode !== "send" || !controlReady || voiceOpen) return;
-    if (dictationBusy) {
-      requestSend();
-      return;
-    }
-    void sendAndCloseField(editMentionDraft(latestTextRef.current, text));
+    if (control.mode === "send" && controlReady && !voiceOpen) requestSend(text);
   }
 
   function pressControl(): void {
@@ -1065,8 +1070,8 @@ export const ChatComposer = memo(function ChatComposer({
                       accessibilityState={{ disabled: disabled || voiceOpen || dictationBusy || sendingDictation }}
                       accessibilityElementsHidden={voiceOpen}
                       importantForAccessibility={voiceOpen ? "no-hide-descendants" : "auto"}
-                      editable={!disabled && !voiceOpen && !sendingDictation}
-                      showSoftInputOnFocus={!disabled && !voiceOpen && !sendingDictation}
+                      editable={fieldEnabled}
+                      showSoftInputOnFocus={fieldEnabled}
                       className="min-w-0 font-sans text-foreground"
                       autoCorrect
                       autoCapitalize="sentences"
@@ -1142,11 +1147,7 @@ export const ChatComposer = memo(function ChatComposer({
                         onChangeDraft(next);
                         setField((current) => typedComposerField(current, text));
                       }}
-                      onSubmitEditing={({ nativeEvent }) => {
-                        if (dictationBusy) requestSend();
-                        else if (!disabled && !busy)
-                          void sendAndCloseField(editMentionDraft(latestTextRef.current, nativeEvent.text));
-                      }}
+                      onSubmitEditing={({ nativeEvent }) => requestSend(nativeEvent.text)}
                       onEndEditing={({ nativeEvent: { text } }) => {
                         if (sendGate.endEditing()) {
                           clearSentTextLeftInField(text);
@@ -1261,7 +1262,7 @@ export const ChatComposer = memo(function ChatComposer({
                       <DictationMic
                         active={dictating}
                         presence={dictationPresence}
-                        enabled={!disabled && !voiceOpen && !sendingDictation}
+                        enabled={fieldEnabled}
                         label={t(dictating ? "mobile.chat.composer.stopDictation" : "mobile.chat.composer.dictate")}
                         foreground={String(foreground)}
                         onPress={toggleDictation}

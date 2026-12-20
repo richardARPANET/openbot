@@ -102,6 +102,12 @@ export function eventsIpcHandlers({ events, remoteServers }: EventsIpcDependenci
       throw new Error(sourceText("error.backend.eventsUnavailable"));
     return runCauseEffect(remoteServers.request(serverId, path, decoder, { method: "POST", body }));
   }
+  function routineAction(action: "deleteRoutine" | "testRoutine") {
+    return scopedHandler(parseEventRoutineRef, {
+      local: (ref) => runCauseEffect(events[action](ref)),
+      remote: (ref, serverId) => remote(serverId, EVENTS_ROUTES[action], acceptEmpty, ref),
+    });
+  }
   function recovery(serverId: string): boolean {
     return remoteServers.supportsCapability(serverId, ROUTINE_RECOVERY_CAPABILITY);
   }
@@ -201,14 +207,8 @@ export function eventsIpcHandlers({ events, remoteServers }: EventsIpcDependenci
           return { ...saved, routine: { ...saved.routine, runIn: place.runIn } };
         },
       }),
-      deleteRoutine: scopedHandler(parseEventRoutineRef, {
-        local: (input) => runCauseEffect(events.deleteRoutine(input)),
-        remote: (input, serverId) => remote(serverId, EVENTS_ROUTES.deleteRoutine, acceptEmpty, input),
-      }),
-      testRoutine: scopedHandler(parseEventRoutineRef, {
-        local: (input) => runCauseEffect(events.testRoutine(input)),
-        remote: (input, serverId) => remote(serverId, EVENTS_ROUTES.testRoutine, acceptEmpty, input),
-      }),
+      deleteRoutine: routineAction("deleteRoutine"),
+      testRoutine: routineAction("testRoutine"),
       rotateSecret: scopedHandler(parseEventRoutineRef, {
         local: (input) => runCauseEffect(events.rotateSecret(input)),
         remote: (input, serverId) => remote(serverId, EVENTS_ROUTES.rotateSecret, decodeWebhookSecret, input),

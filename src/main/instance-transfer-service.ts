@@ -87,7 +87,7 @@ import { INSTANCE_TRANSFER_REMOTE_BYTES } from "@openbot/contracts/team-protocol
 import { sourceText } from "@openbot/i18n/source";
 import { createOpenBotLogger, toLogValue } from "@openbot/logging";
 import { copyManifestBytes, copyTail, ZIP_TAIL_BYTES, zipDirectory } from "@openbot/team-client/instance-transfer-copy";
-import { Cause, Deferred, Effect, Exit, Result } from "effect";
+import { Cause, Deferred, Effect, Result } from "effect";
 import { zipSync } from "fflate";
 import { isMissingFileError } from "../backend/file-errors";
 import type { ImportedRoutineRun } from "../backend/routine-store";
@@ -337,7 +337,7 @@ export class InstanceTransferService {
     person === undefined || person === LOCAL_OWNER || (person !== "" && person === this.options.ownerMemberId?.());
   readonly #timezone: () => string;
   readonly #now: () => Date;
-  #uploadDirectoryReady: Deferred.Deferred<void, ArchiveOperationError> | null = null;
+  #uploadDirectory: Effect.Effect<string, ArchiveOperationError> | undefined;
   readonly chunks: InstanceTransferChunks;
 
   constructor(private readonly options: InstanceTransferOptions) {
@@ -347,7 +347,7 @@ export class InstanceTransferService {
       directory: () => {
         const directory = options.uploadDirectory;
         if (!directory) return Effect.fail(archiveFailure(new Error("Instance transfer uploads are not available.")));
-        return this.#prepareUploadDirectory(directory).pipe(Effect.as(directory));
+        return this.#prepareUploadDirectory(directory);
       },
       stage: (path, owner) => this.#stageFile(path, owner, true, ARCHIVE),
       staged: (token) => this.#staged.has(token),
@@ -659,8 +659,7 @@ export class InstanceTransferService {
   ): Effect.fn.Return<string, ArchiveOperationError> {
     const directory = this.options.uploadDirectory;
     if (!directory) return yield* archiveFailure(new Error("Instance transfer uploads are not available."));
-    yield* this.#prepareUploadDirectory(directory);
-    const path = join(directory, `${randomUUID()}.zip`);
+    const path = yield* this.#newArchivePath(directory);
     yield* this.exportTo(path, input, REMOTE_ARCHIVE, memberId).pipe(
       Effect.tapError(() => archiveCall(() => rm(path, { force: true })).pipe(Effect.ignore)),
     );
@@ -824,8 +823,7 @@ export class InstanceTransferService {
     const directory = this.options.uploadDirectory;
     if (!directory) return yield* archiveFailure(new Error("Instance transfer uploads are not available."));
     const bytes = yield* archiveCall(() => read());
-    yield* this.#prepareUploadDirectory(directory);
-    const path = join(directory, `${randomUUID()}.zip`);
+    const path = yield* this.#newArchivePath(directory);
     yield* archiveCall(() => writeFile(path, bytes, { flag: "wx", mode: 0o600 }));
     return yield* this.#stageFile(path, owner, true, REMOTE_ARCHIVE).pipe(
       Effect.tapError(() => archiveCall(() => rm(path, { force: true })).pipe(Effect.ignore)),
@@ -1056,22 +1054,29 @@ export class InstanceTransferService {
       warnings.push(sourceText("error.import.transferSettingSkipped", { name, reason: message(result.failure) }));
   });
 
+  #newArchivePath(directory: string) {
+    return this.#prepareUploadDirectory(directory).pipe(Effect.map((root) => join(root, `${randomUUID()}.zip`)));
+  }
+
   readonly #prepareUploadDirectory = Effect.fn("InstanceTransfer.prepareUploadDirectory")(function* (
     this: InstanceTransferService,
     directory: string,
   ) {
-    if (this.#uploadDirectoryReady) return yield* Deferred.await(this.#uploadDirectoryReady);
-    const ready = Deferred.makeUnsafe<void, ArchiveOperationError>();
-    this.#uploadDirectoryReady = ready;
-    const exit = yield* Effect.exit(
-      Effect.gen(function* () {
-        yield* archiveCall(() => rm(directory, { recursive: true, force: true }));
-        yield* archiveCall(() => mkdir(directory, { recursive: true, mode: 0o700 }));
-      }),
+    if (this.#uploadDirectory) return yield* this.#uploadDirectory;
+    const completion = Deferred.makeUnsafe<string, ArchiveOperationError>();
+    const pending = Deferred.await(completion);
+    this.#uploadDirectory = pending;
+    const prepare = archiveCall(() => rm(directory, { recursive: true, force: true })).pipe(
+      Effect.andThen(archiveCall(() => mkdir(directory, { recursive: true, mode: 0o700 }))),
+      Effect.as(directory),
+      Effect.onError(() =>
+        Effect.sync(() => {
+          this.#uploadDirectory = undefined;
+        }),
+      ),
     );
-    yield* Deferred.done(ready, exit);
-    if (Exit.isFailure(exit)) this.#uploadDirectoryReady = null;
-    return yield* exit;
+    yield* Deferred.complete(completion, prepare);
+    return yield* pending;
   }, Effect.uninterruptible);
 
   readonly #stageFile = Effect.fn("InstanceTransfer.stageFile")(function* (

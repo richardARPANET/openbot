@@ -52,6 +52,15 @@ const SEARCH_BACKFILL_START_DELAY = Duration.seconds(10);
 const SEARCH_BACKFILL_FIRST_RETRY_MS = 1_000;
 const SEARCH_BACKFILL_MAX_RETRY_MS = 5 * 60_000;
 
+function expireUnansweredPrompt(message: ConversationMessage): string | undefined {
+  const { questionPrompt, uiBlock } = message;
+  if (!questionPrompt || questionPrompt.resolution !== null) return undefined;
+  const title = closedQuestionTitle(questionPrompt.questions, uiBlock !== undefined);
+  questionPrompt.resolution = { status: "expired" };
+  if (uiBlock && uiBlock.state.status === "pending") uiBlock.state = { status: "expired" };
+  return title;
+}
+
 function firstDeliveryId(deliveryId: string, batchIds: ReadonlySet<string> | null): string {
   return [deliveryId, ...(batchIds ?? [])].sort()[0] ?? deliveryId;
 }
@@ -557,11 +566,8 @@ export class BootRecovery {
         .readConversationRecoveryMessages(agent.id, agent.threadId, turnId)
         .flatMap((message) => {
           const changed = structuredClone(message);
-          if (changed.questionPrompt?.resolution === null) {
-            closedQuestions.push(closedQuestionTitle(changed.questionPrompt.questions, changed.uiBlock !== undefined));
-            changed.questionPrompt.resolution = { status: "expired" };
-            if (changed.uiBlock?.state.status === "pending") changed.uiBlock.state = { status: "expired" };
-          }
+          const title = expireUnansweredPrompt(changed);
+          if (title !== undefined) closedQuestions.push(title);
           const paymentLost = changed.nearPayment?.state === "sending";
           if (changed.nearPayment && paymentLost) {
             changed.nearPayment.state = "uncertain";
@@ -580,8 +586,7 @@ export class BootRecovery {
             ? [changed]
             : [];
         });
-      const changed = turnId !== null || changedMessages.length > 0 || staleTurns.length > 0;
-      if (!changed) continue;
+      if (turnId === null && !changedMessages.length && !staleTurns.length) continue;
       const revision = this.#store.database.persistConversationChanges({
         agentId: agent.id,
         threadId: agent.threadId,

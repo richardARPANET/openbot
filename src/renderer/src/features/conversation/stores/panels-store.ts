@@ -585,32 +585,37 @@ export function createPanelsStore(deps: PanelsStoreDeps) {
     else attachmentAction(attachment, "open");
   }
 
+  function fileRequest(ownerId: string) {
+    const generation = deps.nextFilePreviewGeneration();
+    const active = () => scopeActive() && deps.currentFilePreviewGeneration() === generation;
+    const belongsToView = () => active() && conversationOwnerId(deps.props) === ownerId;
+    function accepts(file: FilePreview): boolean {
+      if (belongsToView()) return true;
+      releaseFilePreviewPage(file.pageUrl);
+      return false;
+    }
+    return { active, belongsToView, accepts };
+  }
+
   function openSharedFile(path: string, place: FileTabPlace = "tab", fallback?: () => void) {
     const ownerAgentId = conversationOwnerId(deps.props);
     if (!ownerAgentId) return;
     const threadId = openingThreadId;
     const serverId = deps.props.server?.id ?? "local";
     const target = { agentId: ownerAgentId, serverId };
-    const generation = deps.nextFilePreviewGeneration();
+    const request = fileRequest(ownerAgentId);
     clearFileError(target, threadId);
     void conversationRuntime(deps.props)
       .agent.previewSharedFile({ path })
       .then(
         (preview) => {
-          if (
-            !scopeActive() ||
-            generation !== deps.currentFilePreviewGeneration() ||
-            conversationOwnerId(deps.props) !== ownerAgentId
-          ) {
-            releaseFilePreviewPage(preview.pageUrl);
-            return;
-          }
+          if (!request.accepts(preview)) return;
           showSidebarFile({ ownerAgentId, threadId, source: { kind: "shared", path }, preview }, place);
         },
         (error) => {
-          if (!scopeActive() || generation !== deps.currentFilePreviewGeneration()) return;
+          if (!request.active()) return;
           const showError = () => {
-            if (!scopeActive() || generation !== deps.currentFilePreviewGeneration()) return;
+            if (!request.active()) return;
             if (fallback) {
               if (conversationOwnerId(deps.props) === ownerAgentId) openFileFromThread(threadId, fallback);
             } else {
@@ -644,19 +649,12 @@ export function createPanelsStore(deps: PanelsStoreDeps) {
     const next = SHARED_FOLDER_PATH.test(path) ? () => openSharedFile(decodedPath(path), place, after) : after;
     const serverId = deps.props.server?.id ?? "local";
     const target = { agentId: ownerAgentId, serverId };
-    const generation = deps.nextFilePreviewGeneration();
-    const current = () =>
-      scopeActive() &&
-      generation === deps.currentFilePreviewGeneration() &&
-      conversationOwnerId(deps.props) === ownerAgentId;
+    const request = fileRequest(ownerAgentId);
     const agent = conversationRuntime(deps.props).agent;
     clearFileError(target, threadId);
     void agent.previewWorkspaceFile({ agentId, path, ...(lookup.exactPath ? { exactPath: true } : {}) }).then(
       (preview) => {
-        if (!current()) {
-          releaseFilePreviewPage(preview.pageUrl);
-          return;
-        }
+        if (!request.accepts(preview)) return;
         showSidebarFile(
           { ownerAgentId, threadId, source: { kind: "workspace", agentId, path, folder }, preview },
           place,
@@ -665,13 +663,13 @@ export function createPanelsStore(deps: PanelsStoreDeps) {
       (error) =>
         agent.listWorkspaceDirectory({ agentId, path }).then(
           (directory) => {
-            if (!current()) return;
+            if (!request.belongsToView()) return;
             showWorkspaceFolder(ownerAgentId, agentId, path, directory, place, threadId);
           },
           () => {
-            if (!scopeActive() || generation !== deps.currentFilePreviewGeneration()) return;
+            if (!request.active()) return;
             if (next && (!lookup.exactPath || linkTargetMissing(error))) {
-              if (current()) openFileFromThread(threadId, next);
+              if (request.belongsToView()) openFileFromThread(threadId, next);
               return;
             }
             showFileError(
